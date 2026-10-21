@@ -198,6 +198,22 @@ def validate_artifacts(project_root: Path, files: list[Path]) -> ToolResult:
     )
 
 
+def qc_measure(
+    project_root: Path,
+    input_path: str | Path,
+    on_line: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> ToolResult:
+    return run_tool(
+        _tool("qc_measure.py"),
+        ["--project", str(project_root), "--input", str(input_path)],
+        cwd=project_root,
+        timeout=settings.timeout_probe,
+        on_line=on_line,
+        cancel_event=cancel_event,
+    )
+
+
 def require_ok(result: ToolResult, what: str) -> None:
     if result.cancelled:
         raise ToolError(f"{what}: cancelled")

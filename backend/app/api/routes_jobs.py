@@ -1,6 +1,9 @@
 import json
 from pathlib import Path
 
+import json
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import select
@@ -8,8 +11,8 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..jobs import runner
-from ..models import Job, MediaAsset, Project, StageRun, new_id
-from ..schemas import JobOptions, JobOut, StageRunOut, options_to_json
+from ..models import Artifact, Job, MediaAsset, Project, StageRun, new_id
+from ..schemas import JobCreate, JobOptions, JobOut, QCJobOptions, StageRunOut
 from .helpers import error
 from .routes_projects import get_project_or_404
 
@@ -23,22 +26,38 @@ def get_job_or_404(job_id: str, db: Session) -> Job:
     return job
 
 
+def _validated_options_json(job_type: str, options: dict) -> str:
+    if job_type == "qc_check":
+        parsed = QCJobOptions(**options)
+        return json.dumps({"artifact_id": parsed.artifact_id}, separators=(",", ":"))
+    parsed = JobOptions(**options)
+    parsed.model_validate_semantic()
+    return json.dumps(parsed.model_dump(), separators=(",", ":"))
+
+
 @router.post("/projects/{project_id}/jobs", status_code=202)
-def create_job(project_id: str, body: JobOptions, db: Session = Depends(get_db)):
+def create_job(project_id: str, body: JobCreate, db: Session = Depends(get_db)):
     project = get_project_or_404(project_id, db)
     try:
-        body.model_validate_semantic()
+        options_json = _validated_options_json(body.job_type, body.options)
     except ValueError as exc:
         raise error(422, "invalid_options", str(exc))
 
-    if body.music_path and not Path(body.music_path).is_file():
-        raise error(400, "music_missing", f"music file not found: {body.music_path}")
-
-    has_media = db.scalars(
-        select(MediaAsset).where(MediaAsset.project_id == project.id).limit(1)
-    ).first()
-    if not has_media:
-        raise error(409, "no_media", "import at least one clip into INPUT/ before running a job")
+    if body.job_type == "qc_check":
+        artifact = db.get(Artifact, json.loads(options_json)["artifact_id"])
+        if artifact is None or artifact.project_id != project.id:
+            raise error(404, "artifact_not_found", "qc artifact not found in this project")
+        if artifact.type not in {"final_video", "master_mix", "preview"}:
+            raise error(422, "not_qcable", f"cannot QC artifact type '{artifact.type}'")
+    else:
+        options = json.loads(options_json)
+        if options.get("music_path") and not Path(options["music_path"]).is_file():
+            raise error(400, "music_missing", f"music file not found: {options['music_path']}")
+        has_media = db.scalars(
+            select(MediaAsset).where(MediaAsset.project_id == project.id).limit(1)
+        ).first()
+        if not has_media:
+            raise error(409, "no_media", "import at least one clip into INPUT/ before running a job")
 
     active = db.scalars(
         select(Job).where(Job.project_id == project.id, Job.status.in_(["queued", "running"])).limit(1)
@@ -49,9 +68,9 @@ def create_job(project_id: str, body: JobOptions, db: Session = Depends(get_db))
     job = Job(
         id=new_id(),
         project_id=project.id,
-        job_type="fast_reel",
+        job_type=body.job_type,
         status="queued",
-        options_json=options_to_json(body),
+        options_json=options_json,
     )
     db.add(job)
     try:
@@ -61,6 +80,45 @@ def create_job(project_id: str, body: JobOptions, db: Session = Depends(get_db))
         raise error(409, "job_active", "project already has an active job")
     runner.enqueue_job(job.id)
     return _job_out(db, job)
+
+
+@router.get("/projects/{project_id}/jobs")
+def list_jobs(project_id: str, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    rows = db.scalars(
+        select(Job).where(Job.project_id == project.id).order_by(Job.created_at.desc())
+    ).all()
+    return {"jobs": [_job_out(db, j) for j in rows]}
+
+
+@router.post("/jobs/{job_id}/retry", status_code=202)
+def retry_job(job_id: str, db: Session = Depends(get_db)):
+    job = get_job_or_404(job_id, db)
+    if job.status not in {"succeeded", "failed", "cancelled"}:
+        raise error(409, "job_active", "only finished jobs can be retried")
+    project = db.get(Project, job.project_id)
+    if project is None:
+        raise error(404, "not_found", "project missing")
+    active = db.scalars(
+        select(Job).where(Job.project_id == project.id, Job.status.in_(["queued", "running"])).limit(1)
+    ).first()
+    if active:
+        raise error(409, "job_active", f"project already has an active job ({active.id}, {active.status})")
+    retry = Job(
+        id=new_id(),
+        project_id=project.id,
+        job_type=job.job_type,
+        status="queued",
+        options_json=job.options_json,
+    )
+    db.add(retry)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise error(409, "job_active", "project already has an active job")
+    runner.enqueue_job(retry.id)
+    return _job_out(db, retry)
 
 
 @router.get("/jobs/{job_id}")

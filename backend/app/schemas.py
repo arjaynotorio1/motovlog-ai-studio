@@ -103,6 +103,47 @@ class StageRunOut(BaseModel):
     error_details: Optional[str] = None
 
 
+class QCJobOptions(BaseModel):
+    artifact_id: str = Field(min_length=1)
+
+
+class JobCreate(BaseModel):
+    job_type: str = "fast_reel"
+    options: dict = Field(default_factory=dict)
+
+    @field_validator("job_type")
+    @classmethod
+    def _job_type(cls, v: str) -> str:
+        if v not in {"fast_reel", "qc_check"}:
+            raise ValueError("job_type must be 'fast_reel' or 'qc_check'")
+        return v
+
+
+class ApprovalCreate(BaseModel):
+    decision: str
+    notes: Optional[str] = None
+
+    @field_validator("decision")
+    @classmethod
+    def _decision(cls, v: str) -> str:
+        if v not in {"approved", "rejected"}:
+            raise ValueError("decision must be 'approved' or 'rejected'")
+        return v
+
+
+class ApprovalOut(BaseModel):
+    id: str
+    project_id: str
+    artifact_id: str
+    decision: str
+    notes: Optional[str] = None
+    artifact_path: str
+    artifact_size: Optional[int] = None
+    current_size: Optional[int] = None
+    file_status: str = "unknown"
+    created_at: str
+
+
 class JobOut(BaseModel):
     id: str
     project_id: str

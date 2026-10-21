@@ -13,7 +13,10 @@ from ..config import LOGS_DIR
 from ..db import SessionLocal
 from ..models import Artifact, Job, Project, StageRun, new_id, utcnow_iso
 
-FAST_STAGES = ["probe", "fast_run", "validate"]
+JOB_STAGES: dict[str, list[str]] = {
+    "fast_reel": ["probe", "fast_run", "validate"],
+    "qc_check": ["qc_measure", "validate_qc"],
+}
 
 _queue: "queue.Queue[str]" = queue.Queue()
 _cancel_events: dict[str, threading.Event] = {}
@@ -121,6 +124,7 @@ def _process_inner(job_id: str, cancel_event: threading.Event) -> None:
         db.commit()
         options = json.loads(job.options_json)
         project_root = Path(project.root_path)
+        job_type = job.job_type
 
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     log_file = Path(job.log_path)
@@ -180,9 +184,13 @@ def _process_inner(job_id: str, cancel_event: threading.Event) -> None:
             state["error"] = message
             return False
 
-    run_stage("probe", lambda: _stage_probe(project_root, options, log, cancel_event))
-    run_stage("fast_run", lambda: _stage_fast_run(project_root, options, log, cancel_event))
-    run_stage("validate", lambda: _stage_validate(project_root, job_id, options, log))
+    if job_type == "qc_check":
+        run_stage("qc_measure", lambda: _stage_qc_measure(project_root, options, log, cancel_event))
+        run_stage("validate_qc", lambda: _stage_validate_qc(project_root, job_id, log))
+    else:
+        run_stage("probe", lambda: _stage_probe(project_root, options, log, cancel_event))
+        run_stage("fast_run", lambda: _stage_fast_run(project_root, options, log, cancel_event))
+        run_stage("validate", lambda: _stage_validate(project_root, job_id, options, log))
 
     with SessionLocal() as db:
         job = db.get(Job, job_id)
@@ -279,8 +287,70 @@ def _stage_validate(project_root: Path, job_id: str, options: dict, log: Callabl
             id=new_id(), project_id=project_id, job_id=job_id, type="final_video",
             path=str(final), validation="passed",
         ))
+        mixed = report.get("mixed")
+        if mixed and Path(mixed).is_file():
+            db.add(Artifact(
+                id=new_id(), project_id=project_id, job_id=job_id, type="master_mix",
+                path=str(mixed), validation="passed",
+            ))
         db.commit()
     return {"output": str(final), "duration_s": round(duration, 2)}
+
+
+def _stage_qc_measure(project_root: Path, options: dict, log: Callable, cancel_event: threading.Event) -> dict:
+    _check_cancel(cancel_event)
+    artifact_id = options.get("artifact_id")
+    if not artifact_id:
+        raise _StageFailure("qc_check options must include artifact_id")
+    with SessionLocal() as db:
+        artifact = db.get(Artifact, artifact_id)
+        if artifact is None:
+            raise _StageFailure(f"artifact {artifact_id} not found")
+        if artifact.project_id != _project_id_for_project_root(db, project_root):
+            raise _StageFailure("artifact belongs to a different project")
+        input_path = artifact.path
+    if not Path(input_path).is_file():
+        raise _StageFailure(f"artifact file missing: {input_path}")
+    log(f"qc_measure on {input_path}")
+    result = suite_tools.qc_measure(project_root, input_path, on_line=log, cancel_event=cancel_event)
+    _check_cancel(cancel_event)
+    suite_tools.require_ok(result, "qc_measure")
+    return {"input": str(input_path)}
+
+
+def _stage_validate_qc(project_root: Path, job_id: str, log: Callable) -> dict:
+    qc_dir = project_root / "QC"
+    reports = sorted(qc_dir.glob("v*/qc-report.json")) if qc_dir.is_dir() else []
+    if not reports:
+        raise _StageFailure("qc_measure wrote no QC/vNNN/qc-report.json")
+    report_path = reports[-1]
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise _StageFailure(f"qc-report.json is not valid JSON: {exc}")
+    status = report.get("status")
+    if not status:
+        raise _StageFailure("qc-report.json has no status field")
+    overall = report.get("overall_score")
+    issues = report.get("issues") or []
+    log(f"qc status={status} overall={overall} issues={len(issues)}")
+    project_id = _project_id_for(job_id)
+    with SessionLocal() as db:
+        db.add(Artifact(
+            id=new_id(), project_id=project_id, job_id=job_id, type="qc_report",
+            path=str(report_path), validation="passed",
+        ))
+        db.commit()
+    return {"report": str(report_path), "status": status, "overall": overall, "issues": len(issues)}
+
+
+def _project_id_for_project_root(db, project_root: Path) -> str:
+    project = db.scalars(
+        select(Project).where(Project.root_path == str(project_root))
+    ).first()
+    if project is None:
+        raise _StageFailure(f"no project row for root {project_root}")
+    return project.id
 
 
 def _project_id_for(job_id: str) -> str:

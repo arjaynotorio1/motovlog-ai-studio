@@ -96,3 +96,16 @@ class Artifact(Base):
     path: Mapped[str] = mapped_column(Text, nullable=False)
     validation: Mapped[str] = mapped_column(Text, nullable=False, default="unvalidated")
     created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso)
+
+
+class Approval(Base):
+    __tablename__ = "approvals"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    artifact_id: Mapped[str] = mapped_column(ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False)
+    decision: Mapped[str] = mapped_column(Text, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    artifact_path: Mapped[str] = mapped_column(Text, nullable=False)
+    artifact_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso)

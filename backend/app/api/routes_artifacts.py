@@ -7,7 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import Artifact
+from ..models import Artifact, Approval, Project, new_id, utcnow_iso
+from ..schemas import ApprovalCreate, ApprovalOut
 from .helpers import error, is_inside
 
 router = APIRouter(prefix="/api", tags=["artifacts"])
@@ -24,7 +25,64 @@ CONTENT_TYPES = {
     ".cube": "text/plain",
 }
 
-PREVIEWABLE = {"final_video", "preview", "fast_run_report"}
+PREVIEWABLE = {"final_video", "preview", "fast_run_report", "master_mix", "qc_report"}
+APPROVABLE = {"final_video", "master_mix", "preview"}
+
+
+def _approval_out(a: Approval) -> dict:
+    current = Path(a.artifact_path).stat().st_size if Path(a.artifact_path).is_file() else None
+    if current is None:
+        file_status = "missing"
+    elif a.artifact_size is None:
+        file_status = "unknown"
+    elif current == a.artifact_size:
+        file_status = "intact"
+    else:
+        file_status = "changed"
+    return ApprovalOut(
+        id=a.id, project_id=a.project_id, artifact_id=a.artifact_id, decision=a.decision,
+        notes=a.notes, artifact_path=a.artifact_path, artifact_size=a.artifact_size,
+        current_size=current, file_status=file_status, created_at=a.created_at,
+    ).model_dump()
+
+
+@router.post("/projects/{project_id}/artifacts/{artifact_id}/approve", status_code=201)
+def approve_artifact(project_id: str, artifact_id: str, body: ApprovalCreate, db: Session = Depends(get_db)):
+    project = db.get(Project, project_id)
+    if project is None:
+        raise error(404, "not_found", f"project {project_id} not found")
+    artifact = db.get(Artifact, artifact_id)
+    if artifact is None or artifact.project_id != project.id:
+        raise error(404, "not_found", f"artifact {artifact_id} not found in this project")
+    if artifact.type not in APPROVABLE:
+        raise error(422, "not_approvable", f"artifact type '{artifact.type}' cannot be approved")
+    path = Path(artifact.path)
+    if not path.is_file():
+        raise error(409, "file_missing", "artifact file is missing on disk; cannot approve it")
+    approval = Approval(
+        id=new_id(),
+        project_id=project.id,
+        artifact_id=artifact.id,
+        decision=body.decision,
+        notes=body.notes,
+        artifact_path=artifact.path,
+        artifact_size=path.stat().st_size,
+    )
+    db.add(approval)
+    db.commit()
+    db.refresh(approval)
+    return _approval_out(approval)
+
+
+@router.get("/projects/{project_id}/approvals")
+def list_approvals(project_id: str, db: Session = Depends(get_db)):
+    project = db.get(Project, project_id)
+    if project is None:
+        raise error(404, "not_found", f"project {project_id} not found")
+    rows = db.scalars(
+        select(Approval).where(Approval.project_id == project.id).order_by(Approval.created_at.desc())
+    ).all()
+    return {"approvals": [_approval_out(a) for a in rows]}
 
 
 @router.get("/projects/{project_id}/artifacts")
@@ -52,8 +110,6 @@ def preview_artifact(artifact_id: str, request: Request, db: Session = Depends(g
     if artifact.type not in PREVIEWABLE:
         raise error(415, "not_previewable", f"artifact type {artifact.type} has no preview")
     path = Path(artifact.path)
-    project_root = Path(artifact.path).anchor
-    from ..models import Project
     project = db.get(Project, artifact.project_id)
     if project is not None and not is_inside(path, Path(project.root_path)):
         raise error(403, "outside_project", "artifact path escaped its project directory")

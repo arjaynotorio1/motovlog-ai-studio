@@ -34,7 +34,7 @@ def test_project_create_and_get(client):
 def test_job_requires_media(client):
     r = client.post("/api/projects", json={"name": "No Media Proj"})
     project = r.json()
-    r2 = client.post(f"/api/projects/{project['id']}/jobs", json={"job_type": "fast_reel"})
+    r2 = client.post(f"/api/projects/{project['id']}/jobs", json={"job_type": "fast_reel", "options": {}})
     assert r2.status_code == 409
     assert r2.json()["detail"]["code"] == "no_media"
 
@@ -42,10 +42,12 @@ def test_job_requires_media(client):
 def test_job_invalid_options(client):
     r = client.post("/api/projects", json={"name": "Bad Opts Proj"})
     project = r.json()
-    r2 = client.post(f"/api/projects/{project['id']}/jobs", json={"pace": "warp"})
+    r2 = client.post(f"/api/projects/{project['id']}/jobs", json={"job_type": "fast_reel", "options": {"pace": "warp"}})
     assert r2.status_code == 422
-    r3 = client.post(f"/api/projects/{project['id']}/jobs", json={"music_mode": "licensed"})
+    r3 = client.post(f"/api/projects/{project['id']}/jobs", json={"job_type": "fast_reel", "options": {"music_mode": "licensed"}})
     assert r3.status_code == 422
+    r4 = client.post(f"/api/projects/{project['id']}/jobs", json={"job_type": "qc_check", "options": {}})
+    assert r4.status_code == 422
 
 
 def test_end_to_end_fast_reel(client, fixture_clip):
@@ -61,7 +63,7 @@ def test_end_to_end_fast_reel(client, fixture_clip):
 
     r = client.post(
         f"/api/projects/{project['id']}/jobs",
-        json={"duration_s": 6, "pace": "fast", "music_mode": "none"},
+        json={"job_type": "fast_reel", "options": {"duration_s": 6, "pace": "fast", "music_mode": "none"}},
     )
     assert r.status_code == 202, r.text
     job = r.json()
