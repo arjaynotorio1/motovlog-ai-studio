@@ -30,6 +30,9 @@ class Settings:
         o.strip() for o in os.getenv("STUDIO_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
         if o.strip()
     ])
+    n8n_webhook_url: str = field(default_factory=lambda: os.getenv("STUDIO_N8N_WEBHOOK_URL", "").strip())
+    n8n_webhook_secret: str = field(default_factory=lambda: os.getenv("STUDIO_N8N_WEBHOOK_SECRET", "").strip())
+    timezone_name: str = field(default_factory=lambda: os.getenv("STUDIO_TIMEZONE", "Asia/Manila"))
 
     @property
     def tools_dir(self) -> Path:

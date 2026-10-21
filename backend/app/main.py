@@ -7,17 +7,21 @@ from fastapi.responses import JSONResponse
 from .config import settings
 from .db import Base, engine
 from .jobs import runner
-from .api import routes_artifacts, routes_chat, routes_health, routes_jobs, routes_media, routes_projects, routes_settings
+from .jobs import scheduler
+from .api import routes_artifacts, routes_chat, routes_health, routes_jobs, routes_media, routes_projects, routes_publish, routes_settings
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(engine)
     recovery = runner.recover_on_startup()
+    publish_recovery = scheduler.recover_on_startup()
     runner.start_worker()
-    app.state.recovery = recovery
+    scheduler.start_scheduler()
+    app.state.recovery = {**recovery, "publish": publish_recovery}
     yield
     runner.stop_worker()
+    scheduler.stop_scheduler()
 
 
 app = FastAPI(title="Motovlog AI Studio", version="0.1.0", lifespan=lifespan)
@@ -56,3 +60,4 @@ app.include_router(routes_jobs.router)
 app.include_router(routes_artifacts.router)
 app.include_router(routes_settings.router)
 app.include_router(routes_chat.router)
+app.include_router(routes_publish.router)
