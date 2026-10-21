@@ -35,6 +35,10 @@ class Settings:
     timezone_name: str = field(default_factory=lambda: os.getenv("STUDIO_TIMEZONE", "Asia/Manila"))
 
     @property
+    def base_dir(self) -> Path:
+        return BASE_DIR
+
+    @property
     def tools_dir(self) -> Path:
         return self.suite_root / "shared" / "tools"
 

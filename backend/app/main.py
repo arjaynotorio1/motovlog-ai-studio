@@ -61,3 +61,21 @@ app.include_router(routes_artifacts.router)
 app.include_router(routes_settings.router)
 app.include_router(routes_chat.router)
 app.include_router(routes_publish.router)
+
+_dist_dir = settings.base_dir.parent / "frontend" / "dist"
+if _dist_dir.is_dir():
+    from fastapi.responses import FileResponse
+    from fastapi.staticfiles import StaticFiles
+
+    app.mount("/assets", StaticFiles(directory=_dist_dir / "assets"), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa(full_path: str):
+        candidate = (_dist_dir / full_path).resolve()
+        if (
+            full_path
+            and str(candidate).startswith(str(_dist_dir.resolve()))
+            and candidate.is_file()
+        ):
+            return FileResponse(candidate)
+        return FileResponse(_dist_dir / "index.html")

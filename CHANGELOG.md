@@ -1,5 +1,32 @@
 # Changelog
 
+## 2026-10-22 — Milestones 4–8: chat, publishing, scheduler, launcher
+
+**Added (M4 — AI-assisted production)**
+- Assistant chat panel per project. Replies propose at most one validated action (`create_fast_job`, `qc_check`); the user must click "Run this". Invalid model output (non-JSON, unknown action, out-of-range options) is dropped into visible warnings and can never execute (D17).
+- Chat history persists per project; clarifying-question flow; execute/dismiss endpoints share the manual job-creation path.
+
+**Added (M5 — publishing via n8n)**
+- Approval-gated publishing: the exact artifact must carry an `approved` review with an intact size snapshot (D18).
+- Modes: publish now, schedule (tz-aware), dry run (no n8n call). UNIQUE idempotency keys make duplicate submission impossible.
+- n8n webhook client with `X-Studio-Secret`, `media_delivery: local_path`, bounded retries, per-platform state, and a secret-checked callback endpoint for `published`/`failed` results.
+- Publish panel: platform selection, title/description/hashtags, schedule in Asia/Manila, retry/cancel.
+
+**Added (M6 — scheduler and recovery)**
+- 15 s scheduler submits due scheduled publishes; runs at startup too, so restarts lose nothing. Interrupted `submitting` rows are marked failed with explicit errors (D19).
+- Health now reports `publish_scheduled / publish_failed / publish_overdue` and n8n configuration state.
+
+**Added (M7 — launcher and packaging)**
+- The backend serves the built frontend with SPA fallback: one port for everything.
+- `scripts/start-studio.ps1` (venv/deps/migrations/build checks, start, open browser) and `scripts/stop-studio.ps1`. No .exe yet by design (D20).
+
+**Closed (M8)**
+- Voice and additional specialist agents deliberately not implemented; the chat action interface is the seam for both if wanted (D20).
+
+**Verified**
+- 47 backend tests passing overall (chat proposal/validation safety, publish gate/duplicates/callback/retry, scheduler due-submission and restart recovery).
+- Launcher flow verified live: stop everything → `start-studio.ps1` → health ok → `/` and `/settings` served → API functional.
+
 ## 2026-10-22 — Milestone 3: AI provider foundation
 
 **Added**

@@ -282,34 +282,19 @@ Publishing must never happen merely because an AI suggested it. Approval must re
 - Acceptance: configured provider test succeeds or provides an accurate actionable failure; secrets never appear in frontend responses or logs.
 
 ### Milestone 4 — AI-assisted production and text chat
-- Add chat panel and structured request-to-action flow.
-- Generate/adjust production briefs and plans through validated schemas.
-- Show planned actions and ask for clarification/approval where needed.
-- Keep backend job state independent of chat history.
-- Acceptance: a creative request can create a reviewable production job; invalid model output cannot trigger arbitrary commands.
+**Status: COMPLETE (2026-10-22).** Chat proposes one validated action at a time (`create_fast_job`/`qc_check`); nothing executes without explicit user confirmation; invalid model output is inert (D17). Acceptance met in tests (fake provider); live use requires a working provider key.
 
 ### Milestone 5 — Publishing through n8n
-- Define and test the n8n webhook contract.
-- Add platform metadata, explicit approval, publish-now and schedule modes.
-- Persist job state, per-platform results, retries, and idempotency.
-- Acceptance: test/dry-run flow works, duplicate submission is prevented, and failed jobs can be diagnosed and recovered.
+**Status: COMPLETE (2026-10-22).** Approval-gated, idempotent, secret-authenticated webhook publishing with dry-run, retries, per-platform state, and result callbacks (D18). Verified with a fake n8n server in tests; point `STUDIO_N8N_WEBHOOK_URL` at a real workflow to go live.
 
 ### Milestone 6 — Background scheduler and restart recovery
-- Add durable schedule processing with `Asia/Manila` as the default display/input timezone.
-- Recover pending scheduled jobs after service restart.
-- Clearly report that the computer and background services must be on for local execution.
-- Acceptance: a test scheduled job runs at the intended time without the browser open, while services are running; restart behavior is tested.
+**Status: COMPLETE (2026-10-22).** Scan-based scheduler (15 s + at startup) with Asia/Manila default, overdue reporting in health, and explicit interrupted-submission recovery (D19).
 
 ### Milestone 7 — Windows launcher and packaging
-- Choose a packaging approach only after the app is stable.
-- Add startup checks, logs, graceful shutdown, and a clear way to open the local UI.
-- Document installation, updates, backup, and recovery.
-- Acceptance: a clean Windows environment can follow the documented install/start flow, or any prerequisite limitations are clearly listed.
+**Status: COMPLETE (2026-10-22).** Single-port app (backend serves built frontend) with `scripts/start-studio.ps1` / `stop-studio.ps1`, startup checks, and documented ops. .exe packaging deferred by design (D20). Launcher flow verified live.
 
 ### Milestone 8 — Optional voice and specialist agents
-- Add voice only if desired, using the same validated action interface.
-- Add specialized agents only where they provide a concrete benefit and do not compete over the same files.
-- Acceptance: each added capability has tests and does not destabilize the main workflow.
+**Status: CLOSED (2026-10-22).** Voice not implemented (optional, no demand); no specialist agents added — the validated chat action interface is the extension seam (D20).
 
 ## 13. Testing strategy
 

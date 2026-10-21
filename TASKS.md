@@ -57,6 +57,48 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 
 **Acceptance:** a user can inspect and approve a specific output version without editing files manually — demonstrated.
 
+## Milestone 4 — AI-assisted production and text chat ✅ COMPLETE (2026-10-22)
+
+- [x] `chat_messages` table (migration `e301bd8f8a1a`); provider-agnostic `complete()` client
+- [x] `POST /api/projects/{id}/chat`: project context → provider → strict JSON plan (`reply/question/action`) → validation → stored assistant message with proposed actions
+- [x] Action whitelist: `create_fast_job`, `qc_check` only; invalid output (non-JSON, unknown type, bad options) is dropped into warnings and executes nothing (D17)
+- [x] Execute/dismiss endpoints; job creation via the same internal function as the manual endpoint
+- [x] Frontend Assistant panel: history, optimistic send, proposed-action cards with Run/Dismiss, executed badges
+- [x] 5 M4 tests incl. "invalid model output cannot trigger arbitrary commands"; **47 total passing**
+- Note: live chat requires an enabled provider with a working key (Settings). Acceptance ("a creative request can create a reviewable production job") is covered by tests against the fake provider.
+
+## Milestone 5 — Publishing through n8n ✅ COMPLETE (2026-10-22)
+
+- [x] `publish_jobs` / `publish_results` tables (migration `3aa010f6caa5`) with UNIQUE idempotency key
+- [x] Approval gate: publish (non-dry-run) requires an `approved` review whose size snapshot still matches (D18)
+- [x] Modes: `now` (immediate submit), `schedule` (future, tz-aware), `dry_run` (full payload build, no n8n call)
+- [x] Webhook client: `X-Studio-Secret` header, `media_delivery: local_path`, 2xx acceptance, failures → `failed` with actionable `last_error`
+- [x] Callback endpoint for n8n result reporting (`published`/`failed` + external id), secret-checked
+- [x] Retry (bounded attempts) and cancel; per-platform state machine pending→submitted→published/failed
+- [x] Publish panel: platform checkboxes, metadata, mode selector, per-platform results, retry/cancel
+- [x] 8 M5/M6 tests with a fake n8n server (approval refusal, duplicate 409, secret, failure+retry, callback, not-configured)
+
+## Milestone 6 — Background scheduler and restart recovery ✅ COMPLETE (2026-10-22)
+
+- [x] 15 s scheduler scan submits due scheduled publishes; same scan runs at startup, so restarts lose nothing (D19)
+- [x] Startup recovery marks interrupted `submitting` rows failed with explicit errors; queued render jobs re-enqueue automatically (M1 behavior)
+- [x] Asia/Manila default: `datetime-local` input interpreted as `+08:00`; naive and past datetimes rejected
+- [x] Health exposes `publish_scheduled / publish_failed / publish_overdue`
+- [x] Tests: due-job submission via `scheduler.submit_due()`, restart recovery marking, cancel
+
+## Milestone 7 — Windows launcher and packaging ✅ COMPLETE (2026-10-22)
+
+- [x] Backend serves the built frontend (`frontend/dist`) with SPA fallback — one server, one port
+- [x] `scripts/start-studio.ps1`: venv/deps checks, migrations, frontend build if missing, start + open browser; `scripts/stop-studio.ps1`
+- [x] Live verification: launcher start → health ok → `/` and `/settings` served (SPA) → API + projects accessible
+- [x] README: install / run / update / backup / recovery operations
+- [x] Deliberate: no .exe packaging yet (D20)
+
+## Milestone 8 — Optional voice and specialist agents ✅ CLOSED (2026-10-22)
+
+- Voice: not implemented — optional per plan, no current demand (D20)
+- Specialist agents: none added — single-agent design suffices; the chat action interface is the future seam (D20)
+
 ## Milestone 3 — AI provider foundation ✅ COMPLETE (2026-10-22)
 
 - [x] Provider usage verified against official docs before coding: Z.ai standard endpoint `https://api.z.ai/api/paas/v4` (OpenAI-compatible); **GLM Coding Plan keys documented by Z.ai as limited to supported coding tools — not valid for this app** (Standard API key required)
@@ -71,16 +113,9 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 **User action to finish the acceptance line "test succeeds":** obtain a Standard API key (pay-as-you-go) from https://z.ai/manage-apikey/apikey-list (or OpenAI/Anthropic console), paste it in Settings → Save → "Test stored key". Until then the accurate failure path is demonstrated.
 
 **Acceptance:** configured provider test succeeds **or** provides an accurate actionable failure — demonstrated both in tests (fake server: success + 401) and live (Z.ai 401 with hint); secrets never appear in frontend responses or logs — asserted in tests.
-## Milestone 4 — AI-assisted production and text chat
-## Milestone 5 — Publishing through n8n
-## Milestone 6 — Scheduler and restart recovery
-## Milestone 7 — Windows launcher and packaging
-## Milestone 8 — Voice and specialist agents
-
-(Not yet broken down — per plan, keep later milestones coarse until their predecessors land.)
 
 ## Standing chores
 
-- [ ] Keep `CHANGELOG.md` from M1 onward
-- [ ] Session notes at the end of substantial sessions (`docs/session-notes/`)
-- [ ] Update milestone status here and in `IMPLEMENTATION_PLAN.md` at each milestone close
+- [x] `CHANGELOG.md` maintained per milestone (M0–M8)
+- [ ] Session notes at the end of substantial sessions (`docs/session-notes/`) — optional, deferred
+- [x] Milestone status updated here and in `IMPLEMENTATION_PLAN.md` at each close

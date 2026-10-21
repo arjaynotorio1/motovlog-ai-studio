@@ -71,3 +71,19 @@ Z.ai's own documentation states the GLM Coding Plan is "strictly limited to use 
 ## D16 — Error responses are always `{"error": {"code", "message"}}`
 **Date:** 2026-10-22 · **Status:** accepted
 A global HTTPException handler re-shapes FastAPI's default `{"detail": …}` into the contract documented in `API_CONTRACTS.md`, so the frontend has one error shape everywhere (was previously inconsistent between validation errors and route-raised errors).
+
+## D17 — Chat is a proposal system; the model can never execute anything directly
+**Date:** 2026-10-22 · **Status:** accepted
+The assistant replies with a strict JSON plan (`reply/question/action`); only two action types exist (`create_fast_job`, `qc_check`), and both go through the same backend validation as the manual endpoints before being shown. Non-JSON replies, unknown action types, and invalid options are dropped into visible warnings, and nothing runs until the user clicks "Run this". Job creation for chat actions uses the exact same internal function as `POST /jobs`, so a chat proposal can never bypass the one-active-job rule, media checks, or option validation. Model output is never authoritative state (per plan §8).
+
+## D18 — Publishing requires an approved, unchanged artifact; n8n receives local paths
+**Date:** 2026-10-22 · **Status:** accepted
+`publish` refuses any artifact without an `approved` review record whose size snapshot still matches (except `dry_run`, which never calls n8n and exists to test the contract). Idempotency keys (sha256 of artifact+platforms+mode+scheduled_at) are UNIQUE in the database, so duplicate submission is impossible, not just discouraged. Because n8n runs on the same machine, the payload delivers media as a local file path (`media_delivery: local_path`) — no public file server is exposed; the app stays bound to 127.0.0.1 and the webhook is authenticated with `X-Studio-Secret` in both directions (submission and result callback). Platform credentials live in the n8n workflow, never in this app.
+
+## D19 — Scheduling is Asia/Manila by default; recovery is scan-based, not event-based
+**Date:** 2026-10-22 · **Status:** accepted
+Scheduled publishes are stored as UTC ISO timestamps; the frontend's `datetime-local` input is interpreted as `+08:00` (Philippine time, no DST) and the backend rejects naive datetimes and past times. A 15-second scan loop (plus the same scan at startup) submits due jobs, so restarts lose nothing: SQLite holds the queue, `submitting` rows found at startup are marked failed with an explicit "interrupted" error, and due scheduled jobs simply fire on the next tick. Health exposes `publish_scheduled / publish_failed / publish_overdue` so anything needing attention is visible without opening the project.
+
+## D20 — M7 ships as launcher scripts, not an .exe; M8 voice/agents deliberately skipped
+**Date:** 2026-10-22 · **Status:** accepted
+Packaging is `scripts/start-studio.ps1` / `stop-studio.ps1` with startup checks (venv, deps, migrations, frontend build) and the built frontend served by the backend on one port — an .exe (PyInstaller-style) would add fragility for a single-machine local tool and is deferred until a need appears. Voice input/output is not implemented (plan marks it optional; no user demand yet). No additional specialist agents were added: the single-agent design with file-based state has no contention for M4–M7 scope, and the plan requires concrete benefit before adding agents. Both skips are revivable: the validated action interface (chat actions) is exactly the seam a voice layer or new agent would use.

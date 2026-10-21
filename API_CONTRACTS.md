@@ -144,3 +144,37 @@ Removes the stored secret → `{ …Provider, key_removed: bool }`.
 `{ api_key?: string, timeout?: float }` — uses the one-shot key if supplied, otherwise the stored key (`409 no_api_key` if neither). Performs one minimal chat request against the configured endpoint.
 → `{ ok, protocol, base_url, model, http_status, latency_ms, reply_preview, error: {code, message} | null }`.
 Errors are classified (`unreachable | timeout | http_401 | http_403 | http_404 | http_429 | http_400 | http_error`) with actionable messages; any occurrence of the key in provider output is replaced with `***REDACTED***`.
+
+## Chat (M4)
+
+### `POST /api/projects/{project_id}/chat`
+`{ "message": string }` → assistant message:
+`{ id, role: "assistant", content, actions: [{type, options?, target?}], question, status, warnings, created_at }`.
+Only `create_fast_job` and `qc_check` actions exist; they are validated before being shown. Invalid model output appears in `warnings` with empty `actions`. Requires an enabled provider with a stored key (`409 no_provider`); provider failures surface as `502 provider_error`.
+
+### `GET /api/projects/{project_id}/chat`
+Message history (oldest first, cap 200).
+
+### `POST /api/chat/messages/{message_id}/execute`
+`202` — runs the proposed actions through the same validation/creation path as `POST /jobs`. Returns `{status: "executed", jobs: [{job_id, job_type}]}`. `409` unless status is `proposed`.
+
+### `POST /api/chat/messages/{message_id}/dismiss`
+Marks a proposed message dismissed without running anything.
+
+## Publishing (M5/M6)
+
+### `POST /api/projects/{project_id}/publish`
+`{ artifact_id, platforms: [...], mode: "now" | "schedule" | "dry_run", scheduled_at?: ISO-with-offset, title?, description?, hashtags? }`
+Rules: artifact must be a `final_video`/`master_mix` in this project with the file present; non-dry-run requires an `approved` review with matching size snapshot (`403 not_approved`, `409 file_changed`); `schedule` requires a future, tz-aware timestamp (`422 bad_schedule / schedule_past`); duplicates return `409 duplicate_publish` (UNIQUE idempotency key).
+→ PublishJob: `{ id, mode, platforms, status (scheduled|submitting|submitted|failed|dry_run|cancelled), scheduled_at, submitted_at, attempts, last_error, idempotency_key, results: [{platform, state, external_id, detail}] }`.
+
+### `GET /api/projects/{project_id}/publish-jobs` · `POST /api/publish-jobs/{id}/retry` · `POST /api/publish-jobs/{id}/cancel`
+
+### `POST /api/publish/callback`
+n8n reports results: `{ idempotency_key, platform, state: "published"|"failed", external_id?, detail? }` with header `X-Studio-Secret` when configured. Idempotency key is the correlation id in both directions.
+
+Webhook submission payload (app → n8n): `{ idempotency_key, publish_job_id, project, artifact (path, filename, size_bytes, approved_at), media_delivery: "local_path", platforms, mode, metadata, scheduled_at, created_at }` with header `X-Studio-Secret`. n8n must run on the same machine (or share the volume) to read the file.
+
+## Chat/publish readiness signal
+
+`GET /api/health` includes `n8n_webhook_configured`, `timezone`, `publish_scheduled`, `publish_failed`, `publish_overdue`.
