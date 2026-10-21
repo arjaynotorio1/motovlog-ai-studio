@@ -1,0 +1,134 @@
+import json
+import uuid
+
+from app.models import ChatMessage, Project
+from app.providers import secrets
+from tests.conftest import poll_job
+
+
+def _enable_chat_provider(client, base_url: str, monkeypatch):
+    monkeypatch.setattr(secrets, "SERVICE", "MotovlogAIStudioTest")
+    r = client.put(
+        "/api/settings/providers/zai_glm",
+        json={"base_url": base_url, "model": "chat-model", "enabled": True, "api_key": "good-key-123456"},
+    )
+    assert r.status_code == 200, r.text
+
+
+def _setup_project(client, fixture_clip) -> str:
+    r = client.post("/api/projects", json={"name": f"Chat {uuid.uuid4().hex[:6]}", "duration_s": 10})
+    project = r.json()
+    r = client.post(f"/api/projects/{project['id']}/media", json={"source_path": str(fixture_clip)})
+    assert r.status_code == 201
+    return project["id"]
+
+
+def test_chat_requires_provider(client, fixture_clip, monkeypatch):
+    monkeypatch.setattr(secrets, "SERVICE", "MotovlogAIStudioTestNone")
+    project_id = _setup_project(client, fixture_clip)
+    r = client.post(f"/api/projects/{project_id}/chat", json={"message": "make a reel"})
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "no_provider"
+
+
+def test_chat_proposes_and_executes_job(client, fixture_clip, fake_provider, monkeypatch):
+    base, _ = fake_provider
+    _enable_chat_provider(client, base, monkeypatch)
+    project_id = _setup_project(client, fixture_clip)
+
+    plan = json.dumps({
+        "reply": "I will cut a 8s fast reel at fast pace with no music.",
+        "question": None,
+        "action": {"type": "create_fast_job", "options": {"duration_s": 8, "pace": "fast", "music_mode": "none"}},
+    })
+    r = client.post(f"/api/projects/{project_id}/chat", json={"message": f"PLAN: {plan}"})
+    assert r.status_code == 200, r.text
+    msg = r.json()
+    assert msg["role"] == "assistant"
+    assert len(msg["actions"]) == 1
+    assert msg["actions"][0]["type"] == "create_fast_job"
+    assert msg["actions"][0]["options"]["duration_s"] == 8
+    assert msg["status"] == "proposed"
+
+    r = client.post(f"/api/chat/messages/{msg['id']}/execute")
+    assert r.status_code == 202, r.text
+    body = r.json()
+    assert body["status"] == "executed"
+    assert len(body["jobs"]) == 1
+
+    job = poll_job(client, body["jobs"][0]["job_id"])
+    assert job["status"] == "succeeded", json.dumps(job)[:2000]
+
+    r = client.post(f"/api/chat/messages/{msg['id']}/execute")
+    assert r.status_code == 409
+    r = client.post(f"/api/chat/messages/{msg['id']}/dismiss")
+    assert r.status_code == 409
+
+
+def test_chat_invalid_model_output_triggers_nothing(client, fixture_clip, fake_provider, monkeypatch):
+    base, _ = fake_provider
+    _enable_chat_provider(client, base, monkeypatch)
+    project_id = _setup_project(client, fixture_clip)
+
+    r = client.post(
+        f"/api/projects/{project_id}/chat",
+        json={"message": "BAD: this is not json at all, just prose and rm -rf hopes"},
+    )
+    assert r.status_code == 200
+    msg = r.json()
+    assert msg["actions"] == []
+    assert any("not valid JSON" in w for w in msg["warnings"])
+    assert msg["status"] == "none"
+
+    r = client.post(
+        f"/api/projects/{project_id}/chat",
+        json={"message": 'BAD: {"reply": "ok", "question": null, "action": {"type": "run_shell", "command": "format C:"}}'},
+    )
+    msg = r.json()
+    assert msg["actions"] == []
+    assert any("unknown action type" in w for w in msg["warnings"])
+
+    r = client.post(
+        f"/api/projects/{project_id}/chat",
+        json={"message": 'BAD: {"reply": "sure", "question": null, "action": {"type": "create_fast_job", "options": {"duration_s": 5000, "pace": "lightspeed"}}}'},
+    )
+    msg = r.json()
+    assert msg["actions"] == []
+    assert any("options invalid" in w for w in msg["warnings"])
+
+    r = client.get(f"/api/projects/{project_id}/jobs")
+    assert r.json()["jobs"] == [], "no job may be created from invalid model output"
+
+
+def test_chat_valid_action_invalid_options_is_dropped(client, fixture_clip, fake_provider, monkeypatch):
+    base, _ = fake_provider
+    _enable_chat_provider(client, base, monkeypatch)
+    project_id = _setup_project(client, fixture_clip)
+    plan = json.dumps({
+        "reply": "commercial needs a track path",
+        "question": None,
+        "action": {"type": "create_fast_job", "options": {"duration_s": 10, "music_mode": "commercial"}},
+    })
+    r = client.post(f"/api/projects/{project_id}/chat", json={"message": f"PLAN: {plan}"})
+    msg = r.json()
+    assert msg["actions"] == []
+    assert any("music_path is required" in w for w in msg["warnings"])
+
+
+def test_chat_question_flow_and_history(client, fixture_clip, fake_provider, monkeypatch):
+    base, _ = fake_provider
+    _enable_chat_provider(client, base, monkeypatch)
+    project_id = _setup_project(client, fixture_clip)
+    plan = json.dumps({
+        "reply": "Before I cut anything, one thing matters:",
+        "question": "Is the music licensed to you?",
+        "action": None,
+    })
+    r = client.post(f"/api/projects/{project_id}/chat", json={"message": f"PLAN: {plan}"})
+    msg = r.json()
+    assert msg["question"] == "Is the music licensed to you?"
+    assert msg["actions"] == []
+
+    r = client.get(f"/api/projects/{project_id}/chat")
+    history = r.json()["messages"]
+    assert [m["role"] for m in history] == ["user", "assistant"]

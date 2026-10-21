@@ -38,6 +38,80 @@ class ProviderTestResult:
         }
 
 
+def complete(
+    protocol: str,
+    api_key: str,
+    base_url: str,
+    model: str,
+    system_prompt: str,
+    history: list[dict],
+    timeout: float = 60.0,
+    max_tokens: int = 1200,
+) -> ProviderTestResult:
+    base = (base_url or "").rstrip("/")
+    if protocol == PROTOCOL_ANTHROPIC:
+        url = f"{base}/messages"
+        headers = {
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        payload = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "system": system_prompt,
+            "messages": history,
+        }
+    elif protocol == PROTOCOL_OPENAI_CHAT:
+        url = f"{base}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": model,
+            "messages": [{"role": "system", "content": system_prompt}, *history],
+            "max_tokens": max_tokens,
+        }
+    else:
+        return ProviderTestResult(
+            ok=False, protocol=protocol, base_url=base_url, model=model,
+            error_code="unknown_protocol", error_message=f"unsupported protocol: {protocol}",
+        )
+
+    try:
+        response = httpx.post(url, headers=headers, json=payload, timeout=timeout)
+    except httpx.ConnectError as exc:
+        return ProviderTestResult(
+            ok=False, protocol=protocol, base_url=base_url, model=model,
+            error_code="unreachable", error_message=_excerpt(redact(str(exc), api_key)),
+        )
+    except httpx.TimeoutException:
+        return ProviderTestResult(
+            ok=False, protocol=protocol, base_url=base_url, model=model,
+            error_code="timeout", error_message=f"no response within {timeout:.0f}s",
+        )
+    except httpx.HTTPError as exc:
+        return ProviderTestResult(
+            ok=False, protocol=protocol, base_url=base_url, model=model,
+            error_code="http_error", error_message=_excerpt(redact(str(exc), api_key)),
+        )
+
+    body = response.text or ""
+    status = response.status_code
+    if status == 200:
+        return ProviderTestResult(
+            ok=True, protocol=protocol, base_url=base_url, model=model,
+            http_status=status, reply_preview=_excerpt(redact(_extract_reply(protocol, body), api_key), 100000),
+        )
+    code, message = _map_error(status, body)
+    return ProviderTestResult(
+        ok=False, protocol=protocol, base_url=base_url, model=model,
+        http_status=status, error_code=code,
+        error_message=_excerpt(redact(message, api_key), 2000),
+    )
+
+
 def _excerpt(text: str, limit: int = 300) -> str:
     return text[:limit].replace("\n", " ").strip()
 

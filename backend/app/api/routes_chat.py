@@ -1,0 +1,270 @@
+import json
+from pathlib import Path
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..db import get_db
+from ..models import Artifact, Approval, ChatMessage, Job, MediaAsset, Project, ProviderConfig, new_id
+from ..providers import clients, registry, secrets
+from ..schemas import JobOptions, QCJobOptions
+from .helpers import error
+from .routes_projects import get_project_or_404
+
+router = APIRouter(prefix="/api", tags=["chat"])
+
+CHAT_HISTORY_LIMIT = 20
+ACTION_TYPES = {"create_fast_job", "qc_check"}
+
+SYSTEM_PROMPT = """You are the production assistant inside Motovlog AI Studio, a local app that turns motorcycle ride footage into social media reels by driving deterministic video tools.
+
+Your job: understand the user's creative request for THIS project and propose at most ONE next action. You never run anything yourself; the user reviews and confirms every action.
+
+Available action types (exactly these, nothing else):
+- {"type": "create_fast_job", "options": {"duration_s": <5-90 number>, "pace": "<slow|medium|fast>", "music_mode": "<none|licensed|commercial>", "music_path": <string or null>, "preset": <"pure"|"balanced"|null>}}
+  Cuts a reel from INPUT/ with the fast pipeline (probe, auto grade or reference LUT, beat cut, mix, export to FINAL/). music_mode "licensed" burns the track in; "commercial" cuts to the beat but exports without it (user adds it in the platform app); requires music_path.
+- {"type": "qc_check", "target": "latest_final"}
+  Runs deterministic QC measurement on the latest final render.
+- {"type": "none"}
+
+Respond with ONLY a JSON object, no markdown fences, in exactly this shape:
+{"reply": "<short helpful answer to the user>", "question": "<clarifying question or null>", "action": <one action object or null>}
+
+Rules:
+- If required details are missing (e.g. music rights for a music request, desired duration), ask instead of guessing: set action to null and question to your question.
+- Never invent options that violate the ranges above; the backend validates and will drop invalid actions.
+- You cannot publish, delete, or touch files. If asked for something you cannot do, say so in reply with action null.
+- Be concise."""
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+
+
+def _resolve_provider(db: Session):
+    rows = db.scalars(select(ProviderConfig).where(ProviderConfig.enabled == 1)).all()
+    for row in rows:
+        defn = registry.get_def(row.provider_id)
+        if defn is None:
+            continue
+        key = secrets.get_secret(row.provider_id)
+        if key:
+            return defn, row, key
+    return None, None, None
+
+
+def _project_context(db: Session, project: Project) -> str:
+    assets = db.scalars(
+        select(MediaAsset).where(MediaAsset.project_id == project.id).order_by(MediaAsset.created_at)
+    ).all()
+    lines = [
+        f"Project: {project.name} (platform {project.platform}, target duration {project.duration_s}s)",
+        f"Project folder: {project.root_path}",
+    ]
+    if assets:
+        lines.append("Footage in INPUT/:")
+        for a in assets:
+            probe = json.loads(a.probe_json) if a.probe_json else {}
+            lines.append(
+                f"- {Path(a.managed_path).name}: {probe.get('duration', '?')}s, "
+                f"{probe.get('width')}x{probe.get('height')}, "
+                f"audio={'yes' if a.has_audio else 'NO'}"
+            )
+    else:
+        lines.append("INPUT/ is empty (no footage imported yet).")
+    jobs = db.scalars(
+        select(Job).where(Job.project_id == project.id).order_by(Job.created_at.desc()).limit(5)
+    ).all()
+    if jobs:
+        lines.append("Recent jobs:")
+        for j in jobs:
+            lines.append(f"- {j.job_type} {j.status}")
+    latest_final = db.scalars(
+        select(Artifact).where(Artifact.project_id == project.id, Artifact.type == "final_video")
+        .order_by(Artifact.created_at.desc()).limit(1)
+    ).first()
+    if latest_final:
+        approved = db.scalars(
+            select(Approval).where(
+                Approval.artifact_id == latest_final.id, Approval.decision == "approved"
+            ).limit(1)
+        ).first()
+        lines.append(f"Latest final render: exists{', approved' if approved else ', NOT yet approved'}")
+    else:
+        lines.append("No final render yet.")
+    return "\n".join(lines)
+
+
+def _validate_action(raw: dict) -> tuple[dict | None, str | None]:
+    if not isinstance(raw, dict):
+        return None, "action is not an object"
+    action_type = raw.get("type")
+    if action_type == "none":
+        return None, None
+    if action_type not in ACTION_TYPES:
+        return None, f"unknown action type '{action_type}'"
+    if action_type == "create_fast_job":
+        options = raw.get("options") or {}
+        try:
+            parsed = JobOptions(**options)
+            parsed.model_validate_semantic()
+        except Exception as exc:
+            return None, f"create_fast_job options invalid: {exc}"
+        return {"type": "create_fast_job", "options": parsed.model_dump()}, None
+    if action_type == "qc_check":
+        target = raw.get("target") or "latest_final"
+        if target != "latest_final":
+            return None, "qc_check target must be 'latest_final'"
+        return {"type": "qc_check", "target": target}, None
+    return None, f"unhandled action type '{action_type}'"
+
+
+def _parse_model_output(text: str) -> tuple[str, str | None, dict | None, list[str]]:
+    warnings: list[str] = []
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`")
+        if cleaned.lower().startswith("json"):
+            cleaned = cleaned[4:]
+        cleaned = cleaned.strip()
+    try:
+        data = json.loads(cleaned)
+    except json.JSONDecodeError:
+        return text, None, None, ["model reply was not valid JSON; no action was extracted"]
+    if not isinstance(data, dict):
+        return text, None, None, ["model reply was not a JSON object; no action was extracted"]
+    reply = str(data.get("reply") or "").strip() or "(model returned no reply text)"
+    question = data.get("question")
+    question = str(question).strip() if question else None
+    action_raw = data.get("action")
+    if action_raw is None:
+        return reply, question, None, warnings
+    action, problem = _validate_action(action_raw)
+    if problem:
+        warnings.append(f"proposed action dropped: {problem}")
+        return reply, question, None, warnings
+    return reply, question, action, warnings
+
+
+@router.post("/projects/{project_id}/chat")
+def chat(project_id: str, body: ChatRequest, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    defn, row, key = _resolve_provider(db)
+    if defn is None:
+        raise error(
+            409, "no_provider",
+            "no enabled AI provider with a stored key. Open Settings, add a Standard API key, "
+            "enable the provider, and test the connection first.",
+        )
+
+    user_msg = ChatMessage(id=new_id(), project_id=project.id, role="user", content=body.message.strip())
+    db.add(user_msg)
+    db.commit()
+
+    history_rows = db.scalars(
+        select(ChatMessage).where(ChatMessage.project_id == project.id)
+        .order_by(ChatMessage.created_at.desc(), ChatMessage.id).limit(CHAT_HISTORY_LIMIT)
+    ).all()
+    history = [
+        {"role": m.role if m.role in ("user", "assistant") else "user", "content": m.content}
+        for m in reversed(history_rows)
+    ]
+
+    result = clients.complete(
+        protocol=defn.protocol,
+        api_key=key,
+        base_url=row.base_url,
+        model=row.model,
+        system_prompt=SYSTEM_PROMPT + "\n\nCurrent project state:\n" + _project_context(db, project),
+        history=history,
+    )
+    if not result.ok:
+        msg = result.error_message or "unknown provider error"
+        raise error(502, "provider_error", f"{defn.display} request failed ({result.error_code}): {msg}")
+
+    reply, question, action, warnings = _parse_model_output(result.reply_preview or "")
+    actions = [action] if action else []
+    assistant_msg = ChatMessage(
+        id=new_id(),
+        project_id=project.id,
+        role="assistant",
+        content=reply + (f"\n\n(question: {question})" if question else ""),
+        actions_json=json.dumps({"actions": actions, "question": question}, separators=(",", ":")) if (actions or question) else None,
+        status="proposed" if actions else "none",
+    )
+    db.add(assistant_msg)
+    db.commit()
+    return _message_out(assistant_msg, warnings)
+
+
+@router.get("/projects/{project_id}/chat")
+def chat_history(project_id: str, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    rows = db.scalars(
+        select(ChatMessage).where(ChatMessage.project_id == project.id)
+        .order_by(ChatMessage.created_at, ChatMessage.id).limit(200)
+    ).all()
+    return {"messages": [_message_out(m) for m in rows]}
+
+
+@router.post("/chat/messages/{message_id}/execute", status_code=202)
+def execute_message(message_id: str, db: Session = Depends(get_db)):
+    msg = db.get(ChatMessage, message_id)
+    if msg is None:
+        raise error(404, "not_found", f"chat message {message_id} not found")
+    if msg.role != "assistant" or not msg.actions_json:
+        raise error(409, "nothing_to_execute", "this message proposes no actions")
+    if msg.status != "proposed":
+        raise error(409, "already_handled", f"message status is '{msg.status}'")
+    payload = json.loads(msg.actions_json)
+    created_jobs = []
+    from .routes_jobs import _create_job_internal
+
+    for action in payload.get("actions") or []:
+        if action.get("type") == "create_fast_job":
+            job = _create_job_internal(db, msg.project_id, "fast_reel", action["options"])
+            created_jobs.append({"job_id": job.id, "job_type": "fast_reel"})
+        elif action.get("type") == "qc_check":
+            latest_final = db.scalars(
+                select(Artifact).where(Artifact.project_id == msg.project_id, Artifact.type == "final_video")
+                .order_by(Artifact.created_at.desc()).limit(1)
+            ).first()
+            if latest_final is None:
+                raise error(409, "no_final", "no final render exists to QC")
+            job = _create_job_internal(db, msg.project_id, "qc_check", {"artifact_id": latest_final.id})
+            created_jobs.append({"job_id": job.id, "job_type": "qc_check"})
+    if created_jobs:
+        from ..jobs import runner
+        for entry in created_jobs:
+            runner.enqueue_job(entry["job_id"])
+    msg.status = "executed"
+    db.commit()
+    return {"message_id": msg.id, "status": msg.status, "jobs": created_jobs}
+
+
+@router.post("/chat/messages/{message_id}/dismiss")
+def dismiss_message(message_id: str, db: Session = Depends(get_db)):
+    msg = db.get(ChatMessage, message_id)
+    if msg is None:
+        raise error(404, "not_found", f"chat message {message_id} not found")
+    if msg.status != "proposed":
+        raise error(409, "already_handled", f"message status is '{msg.status}'")
+    msg.status = "dismissed"
+    db.commit()
+    return {"message_id": msg.id, "status": msg.status}
+
+
+def _message_out(m: ChatMessage, warnings: list[str] | None = None) -> dict:
+    payload = json.loads(m.actions_json) if m.actions_json else {}
+    return {
+        "id": m.id,
+        "role": m.role,
+        "content": m.content,
+        "actions": payload.get("actions") or [],
+        "question": payload.get("question"),
+        "status": m.status or "none",
+        "warnings": warnings or [],
+        "created_at": m.created_at,
+    }

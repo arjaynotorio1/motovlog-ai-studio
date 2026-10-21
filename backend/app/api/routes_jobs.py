@@ -35,24 +35,25 @@ def _validated_options_json(job_type: str, options: dict) -> str:
     return json.dumps(parsed.model_dump(), separators=(",", ":"))
 
 
-@router.post("/projects/{project_id}/jobs", status_code=202)
-def create_job(project_id: str, body: JobCreate, db: Session = Depends(get_db)):
-    project = get_project_or_404(project_id, db)
+def _create_job_internal(db: Session, project_id: str, job_type: str, options: dict) -> Job:
+    project = db.get(Project, project_id)
+    if project is None:
+        raise error(404, "not_found", f"project {project_id} not found")
     try:
-        options_json = _validated_options_json(body.job_type, body.options)
+        options_json = _validated_options_json(job_type, options)
     except ValueError as exc:
         raise error(422, "invalid_options", str(exc))
 
-    if body.job_type == "qc_check":
+    if job_type == "qc_check":
         artifact = db.get(Artifact, json.loads(options_json)["artifact_id"])
         if artifact is None or artifact.project_id != project.id:
             raise error(404, "artifact_not_found", "qc artifact not found in this project")
         if artifact.type not in {"final_video", "master_mix", "preview"}:
             raise error(422, "not_qcable", f"cannot QC artifact type '{artifact.type}'")
     else:
-        options = json.loads(options_json)
-        if options.get("music_path") and not Path(options["music_path"]).is_file():
-            raise error(400, "music_missing", f"music file not found: {options['music_path']}")
+        opts = json.loads(options_json)
+        if opts.get("music_path") and not Path(opts["music_path"]).is_file():
+            raise error(400, "music_missing", f"music file not found: {opts['music_path']}")
         has_media = db.scalars(
             select(MediaAsset).where(MediaAsset.project_id == project.id).limit(1)
         ).first()
@@ -68,16 +69,18 @@ def create_job(project_id: str, body: JobCreate, db: Session = Depends(get_db)):
     job = Job(
         id=new_id(),
         project_id=project.id,
-        job_type=body.job_type,
+        job_type=job_type,
         status="queued",
         options_json=options_json,
     )
     db.add(job)
-    try:
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise error(409, "job_active", "project already has an active job")
+    db.commit()
+    return job
+
+
+@router.post("/projects/{project_id}/jobs", status_code=202)
+def create_job(project_id: str, body: JobCreate, db: Session = Depends(get_db)):
+    job = _create_job_internal(db, project_id, body.job_type, body.options)
     runner.enqueue_job(job.id)
     return _job_out(db, job)
 

@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 from .config import settings
 from .db import Base, engine
 from .jobs import runner
-from .api import routes_artifacts, routes_health, routes_jobs, routes_media, routes_projects, routes_settings
+from .api import routes_artifacts, routes_chat, routes_health, routes_jobs, routes_media, routes_projects, routes_settings
 
 
 @asynccontextmanager
@@ -55,3 +55,4 @@ app.include_router(routes_media.router)
 app.include_router(routes_jobs.router)
 app.include_router(routes_artifacts.router)
 app.include_router(routes_settings.router)
+app.include_router(routes_chat.router)

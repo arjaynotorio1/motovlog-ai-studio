@@ -39,6 +39,83 @@ def fixture_clip() -> Path:
     return path
 
 
+@pytest.fixture(scope="session")
+def fake_provider():
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    state = {"openai_hits": 0, "anthropic_hits": 0}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, status: int, body: dict):
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+            if self.path.endswith("/chat/completions"):
+                state["openai_hits"] += 1
+                auth = self.headers.get("Authorization") or ""
+                if auth != "Bearer good-key-123456":
+                    self._send(401, {"error": {"message": "invalid api key", "code": "AUTH_ERROR"}})
+                    return
+                model = body.get("model")
+                if model == "bogus-model":
+                    self._send(400, {"error": {"message": "model not found"}})
+                    return
+                if model == "chat-model":
+                    user_text = ""
+                    for m in reversed(body.get("messages") or []):
+                        if m.get("role") == "user":
+                            user_text = str(m.get("content") or "")
+                            break
+                    if "PLAN:" in user_text:
+                        reply = user_text.split("PLAN:", 1)[1].split("|||", 1)[0].strip()
+                    elif "BAD:" in user_text:
+                        reply = user_text.split("BAD:", 1)[1].split("|||", 1)[0].strip()
+                    else:
+                        reply = json.dumps({
+                            "reply": "I can cut a reel for you.",
+                            "question": None,
+                            "action": {"type": "none"},
+                        })
+                    self._send(200, {
+                        "id": "chatcmpl-test",
+                        "choices": [{"message": {"role": "assistant", "content": reply}}],
+                    })
+                    return
+                self._send(200, {
+                    "id": "chatcmpl-test",
+                    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                })
+            elif self.path.endswith("/v1/messages") or self.path.endswith("/messages"):
+                state["anthropic_hits"] += 1
+                if self.headers.get("x-api-key") != "good-key-123456":
+                    self._send(401, {"error": {"message": "invalid x-api-key"}})
+                    return
+                self._send(200, {
+                    "id": "msg_test",
+                    "content": [{"type": "text", "text": "ok"}],
+                })
+            else:
+                self._send(404, {"error": {"message": "not found"}})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", state
+    server.shutdown()
+
+
 @pytest.fixture()
 def client():
     with TestClient(app) as c:
