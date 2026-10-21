@@ -143,6 +143,30 @@ export interface ChatMessage {
   created_at: string
 }
 
+export interface PublishResult {
+  platform: string
+  state: string
+  external_id: string | null
+  detail: string | null
+  updated_at: string
+}
+
+export interface PublishJob {
+  id: string
+  project_id: string
+  artifact_id: string
+  mode: string
+  platforms: string[]
+  status: string
+  scheduled_at: string | null
+  submitted_at: string | null
+  attempts: number
+  last_error: string | null
+  idempotency_key: string
+  created_at: string
+  results: PublishResult[]
+}
+
 export const api = {
   health: () => request<Record<string, unknown>>('/api/health'),
   listProjects: () => request<{ projects: Project[] }>('/api/projects'),
@@ -210,4 +234,14 @@ export const api = {
     ),
   dismissChatActions: (messageId: string) =>
     request<{ message_id: string; status: string }>(`/api/chat/messages/${messageId}/dismiss`, { method: 'POST' }),
+  publish: (
+    projectId: string,
+    body: { artifact_id: string; platforms: string[]; mode: string; scheduled_at?: string; title?: string; description?: string; hashtags?: string[] },
+  ) => request<PublishJob>(`/api/projects/${projectId}/publish`, { method: 'POST', body: JSON.stringify(body) }),
+  listPublishJobs: (projectId: string) =>
+    request<{ publish_jobs: PublishJob[] }>(`/api/projects/${projectId}/publish-jobs`),
+  retryPublish: (id: string) =>
+    request<PublishJob>(`/api/publish-jobs/${id}/retry`, { method: 'POST' }),
+  cancelPublish: (id: string) =>
+    request<PublishJob>(`/api/publish-jobs/${id}/cancel`, { method: 'POST' }),
 }

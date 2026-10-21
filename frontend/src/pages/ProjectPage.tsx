@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Approval, Artifact, Job, MediaAsset, Project } from '../api'
 import ChatPanel from './ChatPanel'
+import PublishPanel from './PublishPanel'
 
 const STAGE_LABELS: Record<string, string> = {
   probe: 'Probe media',
@@ -560,6 +561,8 @@ export default function ProjectPage() {
           />
         )}
       </section>
+
+      <PublishPanel projectId={id ?? ''} latestFinalId={latestFinal?.id ?? null} />
     </div>
   )
 }
