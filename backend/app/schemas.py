@@ -1,0 +1,135 @@
+import json
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field, field_validator
+
+from .config import MUSIC_MODES, PACES, PLATFORMS, PRESETS
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    platform: str = "instagram_reels"
+    duration_s: float = Field(default=45.0, gt=0, le=90)
+
+    @field_validator("platform")
+    @classmethod
+    def _platform(cls, v: str) -> str:
+        if v not in PLATFORMS:
+            raise ValueError(f"platform must be one of {sorted(PLATFORMS)}")
+        return v
+
+
+class ProjectOut(BaseModel):
+    id: str
+    name: str
+    slug: str
+    status: str
+    platform: str
+    duration_s: float
+    root_path: str
+    created_at: str
+    updated_at: str
+
+
+class MediaAssetOut(BaseModel):
+    id: str
+    filename: str
+    managed_path: str
+    kind: str
+    size_bytes: int
+    probe: Optional[dict] = None
+    has_audio: Optional[bool] = None
+    warnings: list[str] = []
+    created_at: str
+
+
+class JobOptions(BaseModel):
+    duration_s: float = Field(default=45.0, gt=0, le=90)
+    pace: str = "medium"
+    reframe: str = "fit"
+    music_mode: str = "none"
+    music_path: Optional[str] = None
+    preset: Optional[str] = None
+    platform: str = "instagram_reels"
+
+    @field_validator("pace")
+    @classmethod
+    def _pace(cls, v: str) -> str:
+        if v not in PACES:
+            raise ValueError(f"pace must be one of {sorted(PACES)}")
+        return v
+
+    @field_validator("platform")
+    @classmethod
+    def _platform(cls, v: str) -> str:
+        if v not in PLATFORMS:
+            raise ValueError(f"platform must be one of {sorted(PLATFORMS)}")
+        return v
+
+    @field_validator("reframe")
+    @classmethod
+    def _reframe(cls, v: str) -> str:
+        if v != "fit":
+            raise ValueError("only 'fit' reframe is supported in M1")
+        return v
+
+    @field_validator("music_mode")
+    @classmethod
+    def _music_mode(cls, v: str) -> str:
+        if v not in MUSIC_MODES:
+            raise ValueError(f"music_mode must be one of {sorted(MUSIC_MODES)}")
+        return v
+
+    @field_validator("preset")
+    @classmethod
+    def _preset(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in PRESETS:
+            raise ValueError(f"preset must be one of {sorted(PRESETS)}")
+        return v
+
+    def model_validate_semantic(self) -> None:
+        if self.music_mode == "none" and self.music_path:
+            raise ValueError("music_path must be empty when music_mode is 'none'")
+        if self.music_mode in {"licensed", "commercial"} and not self.music_path:
+            raise ValueError(f"music_path is required when music_mode is '{self.music_mode}'")
+
+
+class StageRunOut(BaseModel):
+    name: str
+    status: str
+    attempt: int
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    error_details: Optional[str] = None
+
+
+class JobOut(BaseModel):
+    id: str
+    project_id: str
+    job_type: str
+    status: str
+    requested_options: dict
+    created_at: str
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    cancel_requested: bool = False
+    error: Optional[str] = None
+    stages: list[StageRunOut] = []
+
+
+class ArtifactOut(BaseModel):
+    id: str
+    project_id: str
+    job_id: Optional[str] = None
+    type: str
+    path: str
+    validation: str
+    created_at: str
+
+
+def options_to_json(options: JobOptions) -> str:
+    return json.dumps(options.model_dump(), separators=(",", ":"))
+
+
+def options_from_json(raw: str) -> dict:
+    return json.loads(raw)

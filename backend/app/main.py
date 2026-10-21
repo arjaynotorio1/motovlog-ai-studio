@@ -1,0 +1,46 @@
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from .config import settings
+from .db import Base, engine
+from .jobs import runner
+from .api import routes_artifacts, routes_health, routes_jobs, routes_media, routes_projects
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Base.metadata.create_all(engine)
+    recovery = runner.recover_on_startup()
+    runner.start_worker()
+    app.state.recovery = recovery
+    yield
+    runner.stop_worker()
+
+
+app = FastAPI(title="Motovlog AI Studio", version="0.1.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.exception_handler(Exception)
+async def unhandled(request: Request, exc: Exception):
+    return JSONResponse(
+        status_code=500,
+        content={"error": {"code": "internal", "message": f"{type(exc).__name__}: {exc}"}},
+    )
+
+
+app.include_router(routes_health.router)
+app.include_router(routes_projects.router)
+app.include_router(routes_media.router)
+app.include_router(routes_jobs.router)
+app.include_router(routes_artifacts.router)
