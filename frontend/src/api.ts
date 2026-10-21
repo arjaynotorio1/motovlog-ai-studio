@@ -132,6 +132,17 @@ export interface ProviderTestResult {
   error: { code: string; message: string } | null
 }
 
+export interface ChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  actions: { type: string; options?: Record<string, unknown>; target?: string }[]
+  question: string | null
+  status: 'proposed' | 'executed' | 'dismissed' | 'none' | string
+  warnings: string[]
+  created_at: string
+}
+
 export const api = {
   health: () => request<Record<string, unknown>>('/api/health'),
   listProjects: () => request<{ projects: Project[] }>('/api/projects'),
@@ -189,4 +200,14 @@ export const api = {
     request<Provider & { key_removed: boolean }>(`/api/settings/providers/${id}/key`, { method: 'DELETE' }),
   testProvider: (id: string, body: { api_key?: string; timeout?: number }) =>
     request<ProviderTestResult>(`/api/settings/providers/${id}/test`, { method: 'POST', body: JSON.stringify(body) }),
+  chat: (projectId: string, message: string) =>
+    request<ChatMessage>(`/api/projects/${projectId}/chat`, { method: 'POST', body: JSON.stringify({ message }) }),
+  chatHistory: (projectId: string) =>
+    request<{ messages: ChatMessage[] }>(`/api/projects/${projectId}/chat`),
+  executeChatActions: (messageId: string) =>
+    request<{ message_id: string; status: string; jobs: { job_id: string; job_type: string }[] }>(
+      `/api/chat/messages/${messageId}/execute`, { method: 'POST' },
+    ),
+  dismissChatActions: (messageId: string) =>
+    request<{ message_id: string; status: string }>(`/api/chat/messages/${messageId}/dismiss`, { method: 'POST' }),
 }

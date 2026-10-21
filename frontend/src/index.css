@@ -174,3 +174,23 @@ header nav a:hover { color: var(--text); }
 .provider-form label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); }
 .provider-form label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }
 .notes { padding-left: 16px; margin: 10px 0 0; }
+
+.chat-panel { display: flex; flex-direction: column; gap: 10px; }
+.chat-box {
+  background: #0c0e13;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  max-height: 320px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.chat-msg { max-width: 92%; font-size: 13px; }
+.chat-user { align-self: flex-end; background: var(--panel2); border-radius: 10px 10px 2px 10px; padding: 8px 12px; }
+.chat-assistant { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); border-radius: 10px 10px 10px 2px; padding: 8px 12px; }
+.chat-content { white-space: pre-wrap; }
+.chat-actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.chat-warnings { margin: 6px 0 0; padding-left: 16px; color: var(--warn); font-size: 11px; }
+.chat-box form { display: flex; }

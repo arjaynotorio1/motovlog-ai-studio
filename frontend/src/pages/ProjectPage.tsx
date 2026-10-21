@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Approval, Artifact, Job, MediaAsset, Project } from '../api'
+import ChatPanel from './ChatPanel'
 
 const STAGE_LABELS: Record<string, string> = {
   probe: 'Probe media',
@@ -547,6 +548,18 @@ export default function ProjectPage() {
           </table>
         </section>
       )}
+
+      <section className="card">
+        <h2>Assistant</h2>
+        {id && (
+          <ChatPanel
+            projectId={id}
+            onJobCreated={() => {
+              loadAll()
+            }}
+          />
+        )}
+      </section>
     </div>
   )
 }
