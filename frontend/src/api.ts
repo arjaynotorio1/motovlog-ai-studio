@@ -88,6 +88,20 @@ export interface Artifact {
   type: string
   path: string
   validation: string
+  size_bytes: number | null
+  created_at: string
+}
+
+export interface Approval {
+  id: string
+  project_id: string
+  artifact_id: string
+  decision: 'approved' | 'rejected'
+  notes: string | null
+  artifact_path: string
+  artifact_size: number | null
+  current_size: number | null
+  file_status: 'intact' | 'changed' | 'missing' | 'unknown'
   created_at: string
 }
 
@@ -104,11 +118,13 @@ export const api = {
     }),
   listMedia: (projectId: string) =>
     request<{ assets: MediaAsset[] }>(`/api/projects/${projectId}/media`),
-  createJob: (projectId: string, options: Record<string, unknown>) =>
+  createJob: (projectId: string, body: { job_type: string; options: Record<string, unknown> }) =>
     request<Job>(`/api/projects/${projectId}/jobs`, {
       method: 'POST',
-      body: JSON.stringify(options),
+      body: JSON.stringify(body),
     }),
+  listJobs: (projectId: string) =>
+    request<{ jobs: Job[] }>(`/api/projects/${projectId}/jobs`),
   getJob: (id: string) => request<Job>(`/api/jobs/${id}`),
   jobLog: async (id: string, offset: number): Promise<{ text: string; size: number }> => {
     const res = await fetch(`/api/jobs/${id}/log?offset=${offset}&max_bytes=200000`)
@@ -117,6 +133,23 @@ export const api = {
   },
   cancelJob: (id: string) =>
     request<{ job_id: string }>(`/api/jobs/${id}/cancel`, { method: 'POST' }),
+  retryJob: (id: string) => request<Job>(`/api/jobs/${id}/retry`, { method: 'POST' }),
   listArtifacts: (projectId: string) =>
     request<{ artifacts: Artifact[] }>(`/api/projects/${projectId}/artifacts`),
+  approve: (projectId: string, artifactId: string, decision: 'approved' | 'rejected', notes?: string) =>
+    request<Approval>(
+      `/api/projects/${projectId}/artifacts/${artifactId}/approve`,
+      { method: 'POST', body: JSON.stringify({ decision, notes: notes ?? null }) },
+    ),
+  listApprovals: (projectId: string) =>
+    request<{ approvals: Approval[] }>(`/api/projects/${projectId}/approvals`),
+  qcReport: async (artifactId: string): Promise<Record<string, unknown> | null> => {
+    try {
+      const res = await fetch(`/api/artifacts/${artifactId}/preview`)
+      if (!res.ok) return null
+      return await res.json()
+    } catch {
+      return null
+    }
+  },
 }
