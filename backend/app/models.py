@@ -109,3 +109,13 @@ class Approval(Base):
     artifact_path: Mapped[str] = mapped_column(Text, nullable=False)
     artifact_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso)
+
+
+class ProviderConfig(Base):
+    __tablename__ = "provider_configs"
+
+    provider_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    base_url: Mapped[str] = mapped_column(Text, nullable=False)
+    model: Mapped[str] = mapped_column(Text, nullable=False)
+    enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    updated_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso, onupdate=utcnow_iso)

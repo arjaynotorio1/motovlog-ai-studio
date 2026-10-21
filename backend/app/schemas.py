@@ -144,6 +144,35 @@ class ApprovalOut(BaseModel):
     created_at: str
 
 
+class ProviderOut(BaseModel):
+    id: str
+    display: str
+    protocol: str
+    default_base_url: str
+    default_model: str
+    key_url: str
+    notes: list[str] = []
+    base_url: str
+    model: str
+    enabled: bool
+    configured: bool = False
+    api_key_set: bool = False
+    updated_at: Optional[str] = None
+
+
+class ProviderUpdate(BaseModel):
+    base_url: Optional[str] = None
+    model: Optional[str] = None
+    enabled: Optional[bool] = None
+    api_key: Optional[str] = Field(default=None, description="stored to the OS credential store; never returned")
+    clear_key: bool = False
+
+
+class ProviderTestRequest(BaseModel):
+    api_key: Optional[str] = None
+    timeout: float = Field(default=20.0, gt=0, le=60)
+
+
 class JobOut(BaseModel):
     id: str
     project_id: str
