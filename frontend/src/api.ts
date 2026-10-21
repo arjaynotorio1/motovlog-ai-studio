@@ -1,0 +1,122 @@
+export class ApiError extends Error {
+  code: string
+  status: number
+  constructor(status: number, code: string, message: string) {
+    super(message)
+    this.status = status
+    this.code = code
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
+    ...init,
+  })
+  if (res.status === 204) return undefined as T
+  let body: any = null
+  try {
+    body = await res.json()
+  } catch {
+    body = null
+  }
+  if (!res.ok) {
+    const err = body?.error ?? { code: 'unknown', message: `HTTP ${res.status}` }
+    throw new ApiError(res.status, err.code, err.message)
+  }
+  return body as T
+}
+
+export interface Project {
+  id: string
+  name: string
+  slug: string
+  status: string
+  platform: string
+  duration_s: number
+  root_path: string
+  created_at: string
+  updated_at: string
+  suite?: {
+    stage?: string | null
+    current_version?: string | null
+    source_media_count?: number
+    qc_status?: string | null
+    error?: string
+  }
+}
+
+export interface MediaAsset {
+  id: string
+  filename: string
+  managed_path: string
+  kind: string
+  size_bytes: number
+  probe: Record<string, unknown> | null
+  has_audio: boolean | null
+  warnings: string[]
+  created_at: string
+}
+
+export interface StageRun {
+  name: string
+  status: string
+  attempt: number
+  started_at: string | null
+  finished_at: string | null
+  error_details: string | null
+}
+
+export interface Job {
+  id: string
+  project_id: string
+  job_type: string
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+  requested_options: Record<string, unknown>
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+  cancel_requested: boolean
+  error: string | null
+  stages: StageRun[]
+}
+
+export interface Artifact {
+  id: string
+  project_id: string
+  job_id: string | null
+  type: string
+  path: string
+  validation: string
+  created_at: string
+}
+
+export const api = {
+  health: () => request<Record<string, unknown>>('/api/health'),
+  listProjects: () => request<{ projects: Project[] }>('/api/projects'),
+  createProject: (body: { name: string; platform: string; duration_s: number }) =>
+    request<Project>('/api/projects', { method: 'POST', body: JSON.stringify(body) }),
+  getProject: (id: string) => request<Project>(`/api/projects/${id}`),
+  importMedia: (projectId: string, sourcePath: string) =>
+    request<MediaAsset>(`/api/projects/${projectId}/media`, {
+      method: 'POST',
+      body: JSON.stringify({ source_path: sourcePath }),
+    }),
+  listMedia: (projectId: string) =>
+    request<{ assets: MediaAsset[] }>(`/api/projects/${projectId}/media`),
+  createJob: (projectId: string, options: Record<string, unknown>) =>
+    request<Job>(`/api/projects/${projectId}/jobs`, {
+      method: 'POST',
+      body: JSON.stringify(options),
+    }),
+  getJob: (id: string) => request<Job>(`/api/jobs/${id}`),
+  jobLog: async (id: string, offset: number): Promise<{ text: string; size: number }> => {
+    const res = await fetch(`/api/jobs/${id}/log?offset=${offset}&max_bytes=200000`)
+    const text = await res.text()
+    return { text, size: Number(res.headers.get('X-Log-Size') ?? 0) }
+  },
+  cancelJob: (id: string) =>
+    request<{ job_id: string }>(`/api/jobs/${id}/cancel`, { method: 'POST' }),
+  listArtifacts: (projectId: string) =>
+    request<{ artifacts: Artifact[] }>(`/api/projects/${projectId}/artifacts`),
+}
