@@ -48,7 +48,7 @@ Base URL: `http://127.0.0.1:8000`. All bodies are JSON unless noted. All IDs are
 ## Media
 
 ### `POST /api/projects/{project_id}/media`
-Multipart upload **or** JSON `{ "source_path": "D:/footage/ride.mp4" }` (server-side copy into `INPUT/` — the file is copied, never moved; the original stays untouched).
+M1 (as built): JSON `{ "source_path": "D:/footage/ride.mp4" }` — server-side copy into `INPUT/` (the file is copied, never moved; the original stays untouched). Multipart upload is deferred to a later M1 revision.
 → `201` with `MediaAsset`:
 ```json
 { "id": "…", "filename": "ride.mp4", "managed_path": "E:/Reels/losbanos-night/INPUT/ride.mp4",

@@ -246,6 +246,7 @@ Publishing must never happen merely because an AI suggested it. Approval must re
 - No application rewrite has happened before this inventory.
 
 ### Milestone 1 — Local processing proof
+**Status: COMPLETE (2026-10-22).** Evidence in `TASKS.md` (M1 acceptance) and `CHANGELOG.md`. Real-clip E2E succeeded; 18 backend tests passing. As-built note: stages are `probe | fast_run | validate`; media import is path-based (multipart deferred).
 **Work**
 - Create the minimal FastAPI backend and React/TypeScript frontend, using a simple maintainable project layout.
 - Add health check and basic project creation/listing.

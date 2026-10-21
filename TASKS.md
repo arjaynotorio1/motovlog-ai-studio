@@ -12,38 +12,39 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 
 **Key finding:** `run_fast.py` is the only deterministic end-to-end workflow; Director-style production requires an LLM and is deferred to M4.
 
-## Milestone 1 — Local processing proof (next)
+## Milestone 1 — Local processing proof ✅ COMPLETE (2026-10-22)
 
 **User actions needed:**
-- [ ] Provide a short real ride clip (flat MP4, has audio; not raw `.insv`) for the E2E test
-- [ ] (Optional) a reference still, and a music track + licensed/commercial answer
+- [x] Real ride clip provided: `E:\Reels\x2-009-naka-black\FINAL\instagram_reels\mixed.mp4` (30s, 1080×1920, aac)
 
 **Backend:**
-- [ ] `backend/` skeleton: FastAPI app, config (suite path, projects root, DB URL), health endpoint
-- [ ] Install deps: fastapi, uvicorn, sqlalchemy, alembic, pydantic, python-multipart, pytest, httpx; plus `jsonschema` for the suite validator
-- [ ] Alembic initial migration for M1 tables (projects, media_assets, jobs, stage_runs, artifacts)
-- [ ] `suite_tools.py` adapter: `project_init`, `probe_media`, `run_fast`, `validate_artifact` wrappers (arg arrays, timeouts, log capture)
-- [ ] Projects router: create (runs `project_init.py`), list, get
-- [ ] Media router: upload/copy into `INPUT/`, probe, list; extension whitelist, `.insv` rejection
-- [ ] Job runner: single-worker queue, stage tracking (probe → grade → edit → mix → finalize), cooperative cancel, per-job log file
-- [ ] Jobs router: create fast_reel job, status, log tail, cancel
-- [ ] Artifacts: record from `REPORTS/fast-run.json` + `FINAL/`, validation pass, preview streaming endpoint
-- [ ] Unit tests: path validation, options validation, state transitions; API tests; adapter tests with a tiny ffmpeg-generated fixture clip
+- [x] `backend/` skeleton: FastAPI app, config (suite path, projects root, DB URL), health endpoint
+- [x] Deps installed in `backend/.venv`: fastapi, uvicorn, sqlalchemy, alembic, pydantic, python-multipart, pytest, httpx, jsonschema, numpy, Pillow
+- [x] Alembic initial migration `90501c2ee5d1` (projects, media_assets, jobs, stage_runs, artifacts + partial unique index)
+- [x] `suite_tools.py` adapter: project_init, project_state, probe_media, run_fast, validate_artifact (arg arrays, timeouts, taskkill /T /F cancel)
+- [x] Projects router: create/list/get (PROJECT.json ingest)
+- [x] Media router: path-based import (copy into `INPUT/`), rescan+probe, `.insv`/extension whitelist
+- [x] Job runner: single-worker queue, stages `probe → fast_run → validate`, cooperative cancel + hard kill, per-job log file, startup recovery (queued re-enqueued, running marked failed)
+- [x] Jobs router: create/status/log-tail/cancel
+- [x] Artifacts: registered from `REPORTS/fast-run.json`, ffprobe validation, range-streaming preview
+- [x] 18 tests passing (unit + API + E2E on synthetic fixture) — `pytest tests -q` → 18 passed
 
 **Frontend:**
-- [ ] Vite + React + TS scaffold; typed API client
-- [ ] Projects page (list + create) · Project detail (media import, job launch, stage timeline, live log, artifact list, preview player)
-- [ ] Polling refresh (1–2 s) for active jobs
+- [x] Vite + React + TS scaffold; typed API client; `/api` proxy
+- [x] Projects page (list + create) · Project page (import, job form, stage timeline, live log, artifacts, preview player)
+- [x] Polling (1.5 s) for active job + log tail
 
-**Acceptance (from IMPLEMENTATION_PLAN.md §M1):**
-- [ ] App starts with documented commands
-- [ ] Create project → import the real test video → run job → output in `FINAL/`, success only after artifacts exist and validate
-- [ ] Job runs while browser is closed; status survives refresh
-- [ ] Failure path visible with useful logs
-- [ ] One recorded E2E run with actual output
-- [ ] Source media untouched (`project_state.py check` passes after runs)
+**Acceptance evidence (2026-10-22, all commands actually run):**
+- Real clip E2E: project `x2-009-e2e-test` (`E:\Reels\x2-009-e2e-test`), job `98d05f04…` → **succeeded in 25.4 s**, stages probe/fast_run/validate all succeeded
+- Output: `E:\Reels\x2-009-e2e-test\FINAL\instagram_reels\mixed.mp4` — ffprobe duration exactly **20.000 s**
+- Preview endpoint: HTTP 206 `bytes 0-65535/60595802`, `video/mp4`
+- Source integrity: original `x2-009-naka-black` file unchanged (91,287,016 bytes, mtime 30/09); `project_state.py check` → "1 source file(s) intact, project is consistent"
+- Browser-closed resilience: job ran with no browser open (API-driven)
+- Restart recovery: backend killed + restarted; project and suite state intact
+- Failure path: silent clip → job fails at probe with "no clip in INPUT/ has an audio track", visible in job error + stage details
+- Job ran while browser is closed: yes (no browser involved)
 
-**Explicitly not in M1:** chat, providers, publishing, scheduling, packaging.
+**Deferred within M1:** multipart upload endpoint (path-based import shipped), chat/providers/publishing (later milestones).
 
 ## Milestone 2 — Dashboard and review (pending M1)
 

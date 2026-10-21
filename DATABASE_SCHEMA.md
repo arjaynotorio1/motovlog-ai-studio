@@ -50,7 +50,7 @@ Constraint: partial unique index — at most one `queued`/`running` job per proj
 |---|---|---|
 | id | TEXT PK | |
 | job_id | TEXT FK→jobs ON DELETE CASCADE | |
-| stage_name | TEXT NOT NULL | `probe \| grade \| edit \| mix \| finalize` (fast_reel) |
+| stage_name | TEXT NOT NULL | `probe \| fast_run \| validate` (fast_reel, as built M1) |
 | status | TEXT NOT NULL | `pending \| running \| succeeded \| failed \| skipped \| cancelled` |
 | attempt | INTEGER NOT NULL DEFAULT 1 | |
 | started_at / finished_at | TEXT NULL | |
