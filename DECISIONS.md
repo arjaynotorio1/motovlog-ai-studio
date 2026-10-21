@@ -47,3 +47,15 @@ Media ingest copies files into `INPUT/` (originals untouched, per plan); the app
 ## D10 — No LLM anywhere in M1; providers deferred to M3, chat to M4
 **Date:** 2026-10-22 · **Status:** accepted
 Keeps the first milestone deterministic and testable. The app's success criterion is mechanical: artifacts exist, validation passes. Provider plan/entitlement research (GLM/Z.ai API access terms) happens before any M3 code.
+
+## D11 — Retry/rerun creates a new job; never mutates history
+**Date:** 2026-10-22 · **Status:** accepted
+`POST /api/jobs/{id}/retry` clones a finished job's type and options into a fresh queued job. Failed-stage-only retry was rejected: stages share state (a fresh cut invalidates grade/mix), the suite's versioning makes full reruns cheap and safe, and partial reruns would hide which inputs produced an output. One-active-job-per-project still applies to the clone.
+
+## D12 — Versioned outputs: `master_mix` is the durable artifact; `final_video` is a name
+**Date:** 2026-10-22 · **Status:** accepted
+The suite's `run_fast.py` hardlinks the mix into `FINAL/<platform>/mixed.mp4` and **replaces that name on rerun** (verified in `mvp_lib.link_or_copy`). The mix under `AUDIO/vNNN/` is never overwritten. The app therefore registers both: `master_mix` (durable version, safe to approve) and `final_video` (the deliverable name). Approval snapshots path+size so any later change at an approved path is reported as `file changed`.
+
+## D13 — QC in M2 is measurement-only (`qc_check` job), not the QC agent
+**Date:** 2026-10-22 · **Status:** accepted
+The suite's `qc_measure.py` gives deterministic scores/issues (the measured half of QC). Composition/hook/taste judgement is the QC agent's job (an LLM skill) and belongs to M4+. The UI labels results accordingly and the fast path itself still skips QC by design.

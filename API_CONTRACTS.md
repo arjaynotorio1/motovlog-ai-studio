@@ -63,20 +63,19 @@ Probe data comes from running `probe_media.py` after ingest. `415` on unsupporte
 ## Jobs
 
 ### `POST /api/projects/{project_id}/jobs`
-Create a production job. M1 supports exactly one `job_type`:
+Create a production job. Body: `{ "job_type": "fast_reel" | "qc_check", "options": { … } }`.
+
+`fast_reel` options (as shipped in M1):
 ```json
-{ "job_type": "fast_reel",
-  "options": { "duration_s": 45, "pace": "fast", "reframe": "fit",
-               "music_mode": "none|licensed|commercial",
-               "music_path": "D:/music/track.mp3", "preset": null,
-               "platform": "instagram_reels" } }
+{ "duration_s": 45, "pace": "medium", "reframe": "fit",
+  "music_mode": "none|licensed|commercial",
+  "music_path": "D:/music/track.mp3", "preset": null,
+  "platform": "instagram_reels" }
 ```
+`qc_check` options: `{ "artifact_id": "…" }` — artifact must be a `final_video`, `master_mix` or `preview` in this project; the job runs the suite's `qc_measure.py` and registers a `qc_report` artifact (stages: `qc_measure → validate_qc`).
+
 Validation: `pace ∈ {slow, medium, fast}`; `music_mode=none` forbids `music_path`; licensed/commercial map to `run_fast.py` flags per the suite's music rule; `409` if the project already has a queued/running job (one writer per project dir).
-→ `202` with:
-```json
-{ "id": "…", "project_id": "…", "job_type": "fast_reel", "status": "queued",
-  "created_at": "…", "stages": [] }
-```
+→ `202` with the Job object (below).
 
 ### `GET /api/jobs/{job_id}`
 ```json
@@ -95,14 +94,31 @@ Returns the tail of the job log file:
 ### `POST /api/jobs/{job_id}/cancel`
 `202` — requests cooperative cancellation; the job transitions to `cancelled` at the next stage boundary (or is hard-killed after the grace timeout). Idempotent.
 
+### `GET /api/projects/{project_id}/jobs`
+Job history, newest first: `{ "jobs": [Job…] }` — each Job embeds its `stages`.
+
+### `POST /api/jobs/{job_id}/retry`
+`202` — creates a **new** queued job with the same `job_type` and options as a finished (`succeeded | failed | cancelled`) job; the original job is never mutated. `409` if the source job is still active or the project already has an active job.
+
 ## Artifacts and preview
 
 ### `GET /api/projects/{project_id}/artifacts`
 ```json
 { "artifacts": [ { "id": "…", "type": "final_video", "path": "E:/Reels/…/FINAL/instagram_reels/mixed.mp4",
-                   "job_id": "…", "created_at": "…", "validation": "passed" } ] }
+                   "job_id": "…", "size_bytes": 60595802, "created_at": "…", "validation": "passed" } ] }
 ```
-M1 artifact types: `fast_run_report` (REPORTS/fast-run.json), `final_video` (FINAL/<platform>/*.mp4), `probe_report`, `preview` when produced.
+Types: `final_video` (FINAL/<platform>/ name — replaced on rerun), `master_mix` (`AUDIO/vNNN/mixed.mp4`, durable version), `fast_run_report`, `qc_report`, `preview`.
+
+## Approvals
+
+### `POST /api/projects/{project_id}/artifacts/{artifact_id}/approve`
+```json
+{ "decision": "approved" | "rejected", "notes": "why" }
+```
+→ `201` with the Approval record. Only `final_video | master_mix | preview` artifacts are approvable; the file must exist. The record snapshots the artifact path and size — if the file at that path later changes or disappears, `file_status` reports `changed` / `missing`.
+
+### `GET /api/projects/{project_id}/approvals`
+`{ "approvals": [Approval…] }` newest first, each with `file_status: intact | changed | missing | unknown`.
 
 ### `GET /api/artifacts/{artifact_id}/preview`
 Streams the artifact with `Content-Type` inferred; **only** for artifacts inside a registered project directory and of a media type. Range requests supported so `<video>` can seek. `404` otherwise.

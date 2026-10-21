@@ -46,11 +46,16 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 
 **Deferred within M1:** multipart upload endpoint (path-based import shipped), chat/providers/publishing (later milestones).
 
-## Milestone 2 — Dashboard and review (pending M1)
+## Milestone 2 — Dashboard and review ✅ COMPLETE (2026-10-22)
 
-- [ ] Job history, QC display, approval/rejection with notes (approvals table)
-- [ ] Safe retry/rerun; artifact versioning view
-- [ ] `render_preview.py compare` surfaced in UI (stretch)
+- [x] Job history endpoint + UI table (all jobs, statuses, per-stage pills, errors)
+- [x] Safe retry/rerun: `POST /api/jobs/{id}/retry` (new job, same validated options; refuses while a job is active; "Run again" for succeeded, "Retry" for failed/cancelled)
+- [x] Version outputs: every run registers `master_mix` (`AUDIO/vNNN/mixed.mp4`, never overwritten) alongside `final_video` (FINAL name); rerun verified to leave versioned bytes intact
+- [x] Approvals: `approvals` table + migration `f260907ebf08`; approve/reject with notes bound to a specific artifact id, snapshotting path+size so later file changes surface as `file changed` on the approval record
+- [x] QC display: `qc_check` job type runs the suite's `qc_measure.py` on any final/master/preview artifact, registers `qc_report`, UI shows status/scores/issues with route_to
+- [x] Live verification on `x2-009-e2e-test`: rerun → succeeded (AUDIO/v002 registered); QC → REVISION_REQUIRED overall 91 (visual 71: crushed blacks — the suite's QC failing a real reel, i.e. working); approve/reject recorded with notes
+
+**Acceptance:** a user can inspect and approve a specific output version without editing files manually — demonstrated.
 
 ## Milestone 3 — AI provider foundation
 ## Milestone 4 — AI-assisted production and text chat

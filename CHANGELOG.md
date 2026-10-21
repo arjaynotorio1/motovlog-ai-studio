@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-10-22 — Milestone 2: production dashboard and review
+
+**Added**
+- Approvals: `POST /api/projects/{id}/artifacts/{artifact_id}/approve`, `GET /api/projects/{id}/approvals`, migration `f260907ebf08`. Approvals bind to a specific artifact id and snapshot path+size; a later change at that path shows as `file changed` on the record.
+- Job history: `GET /api/projects/{id}/jobs` + UI table with per-stage status pills and errors.
+- Safe retry/rerun: `POST /api/jobs/{id}/retry` creates a fresh job with the same validated options (refuses while a job is active).
+- QC checks: `qc_check` job type runs the suite's `qc_measure.py` on a final/master/preview artifact, registers `qc_report`, and the UI shows status, per-category scores and routed issues.
+- Versioned outputs: each run registers `master_mix` (`AUDIO/vNNN/mixed.mp4`, never overwritten) in addition to `final_video`.
+- Frontend: job history with Retry/Run-again, artifact review table with Approve/Reject + notes, approval record, QC panel with inline preview.
+
+**Verified (real run)**
+- Rerun of the `x2-009-e2e-test` fast job succeeded; `AUDIO/v002/mixed.mp4` registered as a new master_mix; FINAL name replaced by hardlink per suite rules.
+- QC check on the real reel: `REVISION_REQUIRED`, overall 91 (visual 71 — crushed blacks detected), 5 issues with severity and route_to.
+- Approve/reject recorded with notes; `file_status` intact; 23 backend tests passing.
+
 ## 2026-10-22 — Milestone 1: local processing proof
 
 **Added**

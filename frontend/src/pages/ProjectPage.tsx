@@ -506,7 +506,8 @@ export default function ProjectPage() {
               <ul className="qc-issues">
                 {(qcReport.issues as any[]).map((iss, i) => (
                   <li key={i}>
-                    <b>{String(iss.severity ?? 'info')}</b> {String(iss.message ?? '')}
+                    <b>[{String(iss.severity ?? 'info')}]</b> {String(iss.category ?? '')}:{' '}
+                    {String(iss.issue ?? iss.message ?? '')}
                     {iss.route_to ? <i> → {String(iss.route_to)}</i> : null}
                   </li>
                 ))}

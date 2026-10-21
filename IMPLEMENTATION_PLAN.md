@@ -268,6 +268,7 @@ Publishing must never happen merely because an AI suggested it. Approval must re
 **Do not add yet:** chat, multi-agent orchestration, publishing, scheduling, final Windows packaging.
 
 ### Milestone 2 — Production dashboard and review
+**Status: COMPLETE (2026-10-22).** Job history, retry/rerun (new job per D11), versioned outputs (`master_mix` + `final_video`, D12), approvals with notes and file snapshots, and measurement-only QC (`qc_check`, D13). Verified live on the real project; 23 backend tests passing. Evidence in `TASKS.md` and `CHANGELOG.md`.
 - Show projects, assets, job history, stages, artifacts, logs, and QC results.
 - Add preview, approval/rejection notes, and safe retry/re-run controls.
 - Version outputs and protect source footage.

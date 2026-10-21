@@ -90,16 +90,20 @@ def list_artifacts(project_id: str, db: Session = Depends(get_db)):
     rows = db.scalars(
         select(Artifact).where(Artifact.project_id == project_id).order_by(Artifact.created_at.desc())
     ).all()
-    return {
-        "artifacts": [
+    out = []
+    for a in rows:
+        try:
+            size = a.path and Path(a.path).stat().st_size or None
+        except OSError:
+            size = None
+        out.append(
             {
                 "id": a.id, "project_id": a.project_id, "job_id": a.job_id,
                 "type": a.type, "path": a.path, "validation": a.validation,
-                "created_at": a.created_at,
+                "size_bytes": size, "created_at": a.created_at,
             }
-            for a in rows
-        ]
-    }
+        )
+    return {"artifacts": out}
 
 
 @router.get("/artifacts/{artifact_id}/preview")
