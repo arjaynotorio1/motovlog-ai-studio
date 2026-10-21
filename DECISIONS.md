@@ -59,3 +59,15 @@ The suite's `run_fast.py` hardlinks the mix into `FINAL/<platform>/mixed.mp4` an
 ## D13 — QC in M2 is measurement-only (`qc_check` job), not the QC agent
 **Date:** 2026-10-22 · **Status:** accepted
 The suite's `qc_measure.py` gives deterministic scores/issues (the measured half of QC). Composition/hook/taste judgement is the QC agent's job (an LLM skill) and belongs to M4+. The UI labels results accordingly and the fast path itself still skips QC by design.
+
+## D14 — Providers are Z.ai GLM, OpenAI, Anthropic; keys only in the OS credential store
+**Date:** 2026-10-22 · **Status:** accepted
+Endpoints verified against official docs before implementation (Z.ai docs fetched 2026-10-22): Z.ai standard OpenAI-compatible endpoint `https://api.z.ai/api/paas/v4`; OpenAI `https://api.openai.com/v1`; Anthropic Messages `https://api.anthropic.com/v1`. Secrets are stored via `keyring` (Windows Credential Manager, service `MotovlogAIStudio`) with **no plaintext fallback by design**; a keyring failure is surfaced as an actionable error. Keys never reach the frontend (responses carry only `api_key_set`), are never logged, and provider output is scrubbed with a redaction helper. All provider calls are backend-only.
+
+## D15 — GLM Coding Plan keys are rejected for general use; Standard API key required
+**Date:** 2026-10-22 · **Status:** accepted (fact, not preference)
+Z.ai's own documentation states the GLM Coding Plan is "strictly limited to use within officially supported tools" (OpenCode, Claude Code, Cursor, ...) with dedicated, non-interchangeable keys and endpoints (`https://api.z.ai/api/coding/paas/v4` etc.). This confirms the implementation plan's §7 warning. The app therefore requires a **Standard API key** (pay-as-you-go) for general API access, and the Settings UI states this explicitly. The connection test's 401 guidance repeats it, since a coding-plan key against the standard endpoint fails with exactly that error.
+
+## D16 — Error responses are always `{"error": {"code", "message"}}`
+**Date:** 2026-10-22 · **Status:** accepted
+A global HTTPException handler re-shapes FastAPI's default `{"detail": …}` into the contract documented in `API_CONTRACTS.md`, so the frontend has one error shape everywhere (was previously inconsistent between validation errors and route-raised errors).

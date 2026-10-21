@@ -125,4 +125,22 @@ Streams the artifact with `Content-Type` inferred; **only** for artifacts inside
 
 ## Explicitly out of scope for M1
 
-`/api/settings/providers`, `/api/artifacts/{id}/approve`, publish/schedule endpoints, chat endpoints. They are defined in later milestones and must not be stubbed into M1.
+`/api/artifacts/{id}/approve`, publish/schedule endpoints, chat endpoints. They are defined in later milestones and must not be stubbed into M1.
+
+## Settings — AI providers (M3)
+
+Base: `/api/settings/providers`. Provider definitions are fixed in the backend registry: `zai_glm` (OpenAI Chat protocol, `https://api.z.ai/api/paas/v4`), `openai` (`https://api.openai.com/v1`), `anthropic` (Messages protocol, `https://api.anthropic.com/v1`). API keys live **only** in the OS credential store (Windows Credential Manager via keyring); the database stores configuration metadata only.
+
+### `GET /api/settings/providers`
+`{ "providers": [Provider], "secret_backend": "keyring.backends.Windows.WinVaultKeyring" }` where Provider includes `id, display, protocol, default_base_url, default_model, key_url, notes, base_url, model, enabled, configured, api_key_set, updated_at`. **No key material is ever returned.**
+
+### `PUT /api/settings/providers/{provider_id}`
+`{ base_url?, model?, enabled?, api_key?, clear_key? }` → updated masked Provider. `api_key` is stored via keyring (min length 8) and never echoed; `clear_key: true` deletes the stored secret. Unknown provider → 404; bad base_url/model/key → 422.
+
+### `DELETE /api/settings/providers/{provider_id}/key`
+Removes the stored secret → `{ …Provider, key_removed: bool }`.
+
+### `POST /api/settings/providers/{provider_id}/test`
+`{ api_key?: string, timeout?: float }` — uses the one-shot key if supplied, otherwise the stored key (`409 no_api_key` if neither). Performs one minimal chat request against the configured endpoint.
+→ `{ ok, protocol, base_url, model, http_status, latency_ms, reply_preview, error: {code, message} | null }`.
+Errors are classified (`unreachable | timeout | http_401 | http_403 | http_404 | http_429 | http_400 | http_error`) with actionable messages; any occurrence of the key in provider output is replaced with `***REDACTED***`.

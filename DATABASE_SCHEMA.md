@@ -76,7 +76,7 @@ Reserved now so M2 does not migrate creatively around M1's schema.
 
 ## Later tables (defined at their milestone, not before)
 
-- **provider_configs** (M3): provider name, base URL, model id, enabled; secret handle references the OS credential store — **never a plaintext secret column**.
+- **provider_configs** (M3, **shipped** — migration `8f67fafddbc6`): `provider_id` TEXT PK (registry id), `base_url` TEXT, `model` TEXT, `enabled` INTEGER, `updated_at` TEXT. **No secret column, ever** — API keys live in the OS credential store via keyring (service `MotovlogAIStudio`, account `provider:<id>`).
 - **publish_jobs** (M5): artifact ref, platforms, publish/schedule mode, scheduled_at (tz-aware), per-platform state, idempotency key UNIQUE, retry metadata.
 
 ## Rules

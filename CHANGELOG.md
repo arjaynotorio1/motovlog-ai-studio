@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-10-22 — Milestone 3: AI provider foundation
+
+**Added**
+- Provider registry with verified endpoints (Z.ai GLM, OpenAI, Anthropic) and per-provider protocol clients (OpenAI Chat, Anthropic Messages).
+- Secrets stored exclusively in the Windows Credential Manager via keyring — no plaintext fallback; responses carry only `api_key_set`.
+- Connection test with error classification and automatic key redaction from any provider output.
+- Settings page: base URL/model/enabled per provider, masked key entry, test typed/stored key, remove key, and an explicit GLM Coding Plan warning (Z.ai restricts coding-plan keys to coding tools; a Standard API key is required).
+- Global error shape `{"error": {"code", "message"}}` on all API errors (D16).
+
+**Verified**
+- Z.ai endpoint and Coding Plan restrictions fetched from official docs (2026-10-22) before implementation.
+- 11 new tests with a local fake provider server (success, 401, 400, unreachable, masking, redaction); 34 total passing.
+- Live: dummy key against api.z.ai → HTTP 401 in 188 ms with actionable guidance; key absent from the response.
+
 ## 2026-10-22 — Milestone 2: production dashboard and review
 
 **Added**

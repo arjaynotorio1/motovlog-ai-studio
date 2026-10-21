@@ -152,7 +152,7 @@ def test_test_endpoint_no_key(client, monkeypatch):
     secrets.delete_secret("openai")
     r = client.post("/api/settings/providers/openai/test", json={})
     assert r.status_code == 409
-    detail = r.json()["detail"]
+    detail = r.json()["error"]
     assert detail["code"] == "no_api_key"
     assert "platform.openai.com" in detail["message"]
 

@@ -57,7 +57,20 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 
 **Acceptance:** a user can inspect and approve a specific output version without editing files manually — demonstrated.
 
-## Milestone 3 — AI provider foundation
+## Milestone 3 — AI provider foundation ✅ COMPLETE (2026-10-22)
+
+- [x] Provider usage verified against official docs before coding: Z.ai standard endpoint `https://api.z.ai/api/paas/v4` (OpenAI-compatible); **GLM Coding Plan keys documented by Z.ai as limited to supported coding tools — not valid for this app** (Standard API key required)
+- [x] `app/providers/`: registry (zai_glm, openai, anthropic), keyring-backed secrets (Windows Credential Manager, no plaintext fallback), test clients for openai_chat + anthropic protocols with error classification and key redaction
+- [x] `provider_configs` table (migration `8f67fafddbc6`) — metadata only, never secrets
+- [x] Settings API: list (masked), save config + key, delete key, connection test (`409 no_api_key`, one-shot key support)
+- [x] Global error shape `{"error": {code, message}}` (D16)
+- [x] Frontend Settings page: per-provider form, masked key handling, Test typed/stored key, Remove key, coding-plan warning banner
+- [x] 11 M3 tests incl. local fake provider server (no real network in tests); **34 total passing**
+- [x] Live verification: real request to api.z.ai with a dummy key → HTTP 401 in 188 ms, Z.ai's message + actionable hint, key not present in the response
+
+**User action to finish the acceptance line "test succeeds":** obtain a Standard API key (pay-as-you-go) from https://z.ai/manage-apikey/apikey-list (or OpenAI/Anthropic console), paste it in Settings → Save → "Test stored key". Until then the accurate failure path is demonstrated.
+
+**Acceptance:** configured provider test succeeds **or** provides an accurate actionable failure — demonstrated both in tests (fake server: success + 401) and live (Z.ai 401 with hint); secrets never appear in frontend responses or logs — asserted in tests.
 ## Milestone 4 — AI-assisted production and text chat
 ## Milestone 5 — Publishing through n8n
 ## Milestone 6 — Scheduler and restart recovery

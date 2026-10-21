@@ -36,7 +36,7 @@ def test_job_requires_media(client):
     project = r.json()
     r2 = client.post(f"/api/projects/{project['id']}/jobs", json={"job_type": "fast_reel", "options": {}})
     assert r2.status_code == 409
-    assert r2.json()["detail"]["code"] == "no_media"
+    assert r2.json()["error"]["code"] == "no_media"
 
 
 def test_job_invalid_options(client):

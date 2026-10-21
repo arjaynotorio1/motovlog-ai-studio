@@ -275,6 +275,7 @@ Publishing must never happen merely because an AI suggested it. Approval must re
 - Acceptance: a user can inspect and approve a specific output version without editing files manually.
 
 ### Milestone 3 — AI provider foundation
+**Status: COMPLETE (2026-10-22).** Backend-only provider interface (zai_glm/openai/anthropic), keyring-only secrets, masked config API, connection test with redaction. Provider requirements verified from official docs first; Coding Plan keys ruled out for general API use per Z.ai's own terms (D14–D15). 34 tests passing; live 401 path verified against api.z.ai. A green success test awaits the user's Standard API key (Settings page).
 - Implement a backend-only provider interface and secure settings path.
 - Verify the selected provider's current official API/plan requirements before implementation.
 - Add a connection test and safe, redacted diagnostics.

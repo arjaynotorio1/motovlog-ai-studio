@@ -1,4 +1,4 @@
-import time
+﻿import time
 from dataclasses import dataclass
 
 import httpx
@@ -146,16 +146,16 @@ def _map_error(status: int, body: str) -> tuple[str, str]:
     detail = body.strip() or "(no body)"
     if status in (401, 403):
         hint = {
-            401: "the key was rejected. Check that the key matches this endpoint — e.g. Z.ai "
+            401: "the key was rejected. Check that the key matches this endpoint - e.g. Z.ai "
                  "Coding Plan keys are separate from Standard API keys and are not valid for "
                  "general API use.",
             403: "access denied for this key or model. Check plan entitlements and regional access.",
         }[status]
-        return f"http_{status}", f"{detail} — {hint}"
+        return f"http_{status}", f"{detail} - {hint}"
     if status == 404:
-        return "http_404", f"{detail} — endpoint not found; check the base URL (wrong path or wrong protocol)."
+        return "http_404", f"{detail} - endpoint not found; check the base URL (wrong path or wrong protocol)."
     if status == 429:
-        return "http_429", f"{detail} — rate limited or quota exhausted."
+        return "http_429", f"{detail} - rate limited or quota exhausted."
     if status == 400:
-        return "http_400", f"{detail} — request rejected; check the model id exists for this endpoint."
+        return "http_400", f"{detail} - request rejected; check the model id exists for this endpoint."
     return f"http_{status}", detail
