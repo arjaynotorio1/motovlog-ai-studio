@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node / frontend
+node_modules/
+dist/
+build/
+
+# App runtime data (jobs, logs, local DB)
+data/
+*.db
+*.sqlite3
+logs/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Environment / secrets — never commit
+.env
+.env.*
+
+# Large media — never commit footage or renders
+*.mp4
+*.mov
+*.insv
+*.mp3
+*.wav
+*.cube
