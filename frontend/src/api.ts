@@ -105,6 +105,33 @@ export interface Approval {
   created_at: string
 }
 
+export interface Provider {
+  id: string
+  display: string
+  protocol: string
+  default_base_url: string
+  default_model: string
+  key_url: string
+  notes: string[]
+  base_url: string
+  model: string
+  enabled: boolean
+  configured: boolean
+  api_key_set: boolean
+  updated_at: string | null
+}
+
+export interface ProviderTestResult {
+  ok: boolean
+  protocol: string
+  base_url: string
+  model: string
+  http_status: number | null
+  latency_ms: number | null
+  reply_preview: string | null
+  error: { code: string; message: string } | null
+}
+
 export const api = {
   health: () => request<Record<string, unknown>>('/api/health'),
   listProjects: () => request<{ projects: Project[] }>('/api/projects'),
@@ -152,4 +179,14 @@ export const api = {
       return null
     }
   },
+  listProviders: () =>
+    request<{ providers: Provider[]; secret_backend: string }>('/api/settings/providers'),
+  saveProvider: (
+    id: string,
+    body: { base_url?: string; model?: string; enabled?: boolean; api_key?: string; clear_key?: boolean },
+  ) => request<Provider>(`/api/settings/providers/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteProviderKey: (id: string) =>
+    request<Provider & { key_removed: boolean }>(`/api/settings/providers/${id}/key`, { method: 'DELETE' }),
+  testProvider: (id: string, body: { api_key?: string; timeout?: number }) =>
+    request<ProviderTestResult>(`/api/settings/providers/${id}/test`, { method: 'POST', body: JSON.stringify(body) }),
 }

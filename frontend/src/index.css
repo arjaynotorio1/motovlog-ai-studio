@@ -165,3 +165,12 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--border); }
 .qc-panel { margin-top: 16px; border-top: 1px solid var(--border); padding-top: 12px; }
 .qc-issues { font-size: 12px; color: var(--text); padding-left: 18px; }
 .qc-issues li { margin-bottom: 4px; }
+
+header nav { margin-left: auto; gap: 14px; }
+header nav a { color: var(--muted); text-decoration: none; font-size: 13px; }
+header nav a:hover { color: var(--text); }
+
+.provider-form { display: flex; flex-direction: column; gap: 10px; max-width: 560px; }
+.provider-form label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); }
+.provider-form label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }
+.notes { padding-left: 16px; margin: 10px 0 0; }
