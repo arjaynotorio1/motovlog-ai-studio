@@ -110,7 +110,7 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 - [x] 11 M3 tests incl. local fake provider server (no real network in tests); **34 total passing**
 - [x] Live verification: real request to api.z.ai with a dummy key → HTTP 401 in 188 ms, Z.ai's message + actionable hint, key not present in the response
 
-**User action to finish the acceptance line "test succeeds":** obtain a Standard API key (pay-as-you-go) from https://z.ai/manage-apikey/apikey-list (or OpenAI/Anthropic console), paste it in Settings → Save → "Test stored key". Until then the accurate failure path is demonstrated.
+**User action to finish the acceptance line "test succeeds":** obtain a Standard API key (pay-as-you-go) from https://z.ai/manage-apikey/apikey-list (or OpenAI/Anthropic console), paste it in Settings → Save → "Test stored key". ~~Until then the accurate failure path is demonstrated.~~ **RESOLVED 2026-10-22:** the provider was switched to the GLM Coding endpoint (`https://api.z.ai/api/coding/paas/v4`) with a working key; connection test now returns **HTTP 200 in ~1.5 s** (verified through the app's test endpoint). Diagnosis trail for 429/1113: standard endpoint rejects coding keys with "no resource package"; error codes distinguish entitlement (1113) from quota (1308/1310/1316+) and model gaps (1311) — see the investigation in session notes of 2026-10-22.
 
 **Acceptance:** configured provider test succeeds **or** provides an accurate actionable failure — demonstrated both in tests (fake server: success + 401) and live (Z.ai 401 with hint); secrets never appear in frontend responses or logs — asserted in tests.
 
