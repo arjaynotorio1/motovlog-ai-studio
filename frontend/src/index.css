@@ -170,6 +170,8 @@ header nav { margin-left: auto; gap: 14px; }
 header nav a { color: var(--muted); text-decoration: none; font-size: 13px; }
 header nav a:hover { color: var(--text); }
 
+.file-pick input { padding: 6px; max-width: 320px; }
+
 .provider-form { display: flex; flex-direction: column; gap: 10px; max-width: 560px; }
 .provider-form label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); }
 .provider-form label.check { flex-direction: row; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }

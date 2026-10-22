@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-10-22 — Footage file picker
+
+**Added**
+- Footage upload: `POST /api/projects/{id}/media/upload` (multipart, streamed to disk) with the same validation as path import — video whitelist, `.insv` rejection, probe on ingest.
+- Footage card: file picker uploads the clip on selection; import-by-path remains available as an alternative. Shared import internals refactored (`_finalize_import`, `_dedupe`).
+
+**Verified**
+- 49 tests passing, including upload happy path (probe data correct), duplicate suffixing, bad type, `.insv` and empty-file rejection.
+
 ## 2026-10-22 — Music file picker
 
 **Added**

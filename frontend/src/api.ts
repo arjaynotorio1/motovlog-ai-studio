@@ -9,8 +9,9 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const isForm = init?.body instanceof FormData
   const res = await fetch(path, {
-    headers: init?.body ? { 'Content-Type': 'application/json' } : undefined,
+    headers: init?.body && !isForm ? { 'Content-Type': 'application/json' } : undefined,
     ...init,
   })
   if (res.status === 204) return undefined as T
@@ -195,6 +196,11 @@ export const api = {
       throw new ApiError(res.status, err.code, err.message)
     }
     return body
+  },
+  uploadFootage: (projectId: string, file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request<MediaAsset>(`/api/projects/${projectId}/media/upload`, { method: 'POST', body: form })
   },
   createJob: (projectId: string, body: { job_type: string; options: Record<string, unknown> }) =>
     request<Job>(`/api/projects/${projectId}/jobs`, {

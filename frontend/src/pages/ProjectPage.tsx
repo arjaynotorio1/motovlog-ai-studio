@@ -38,6 +38,7 @@ export default function ProjectPage() {
 
   const [mediaPath, setMediaPath] = useState('')
   const [importing, setImporting] = useState(false)
+  const [uploadingFootage, setUploadingFootage] = useState(false)
 
   const [duration, setDuration] = useState(45)
   const [pace, setPace] = useState('medium')
@@ -120,6 +121,24 @@ export default function ProjectPage() {
     if (qcArt) api.qcReport(qcArt.id).then(setQcReport)
     else setQcReport(null)
   }, [artifacts])
+
+  async function onFootagePicked(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || !id) return
+    setUploadingFootage(true)
+    setError('')
+    setNotice('')
+    try {
+      const asset = await api.uploadFootage(id, file)
+      setNotice(`Imported ${asset.filename}${asset.has_audio ? '' : ' — WARNING: no audio track'}`)
+      await loadAll()
+    } catch (e: any) {
+      setError(e.message)
+    } finally {
+      setUploadingFootage(false)
+    }
+  }
 
   async function importMedia(e: React.FormEvent) {
     e.preventDefault()
@@ -251,13 +270,26 @@ export default function ProjectPage() {
 
       <section className="card">
         <h2>Footage</h2>
+        <div className="row">
+          <label className="file-pick">
+            <input
+              type="file"
+              accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mp4,.mov,.m4v,.mkv,.webm"
+              onChange={onFootagePicked}
+              disabled={uploadingFootage || busy}
+            />
+          </label>
+          <span className="muted small">
+            {uploadingFootage ? 'uploading clip — large files can take a while…' : '…or import by path below (file is copied into INPUT/, original untouched)'}
+          </span>
+        </div>
         <form className="row" onSubmit={importMedia}>
           <input
-            placeholder="E:\footage\ride01.mp4 (copied into INPUT/, original untouched)"
+            placeholder="E:\footage\ride01.mp4"
             value={mediaPath}
             onChange={(e) => setMediaPath(e.target.value)}
           />
-          <button disabled={importing || busy}>{importing ? 'Importing…' : 'Import clip'}</button>
+          <button disabled={importing || busy}>{importing ? 'Importing…' : 'Import by path'}</button>
         </form>
         {assets.length === 0 ? (
           <p className="muted">No footage imported yet.</p>

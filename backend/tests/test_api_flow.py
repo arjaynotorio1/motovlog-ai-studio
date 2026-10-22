@@ -158,3 +158,50 @@ def test_music_upload_and_licensed_e2e(client, fixture_clip):
     fast_report = r.json()
     assert fast_report["music_licensed"] is True
     assert fast_report["music"] is not None
+
+
+def test_footage_upload(client, fixture_clip):
+    r = client.post("/api/projects", json={"name": "Footage Upload", "duration_s": 10})
+    project = r.json()
+
+    clip_bytes = fixture_clip.read_bytes()
+    r = client.post(
+        f"/api/projects/{project['id']}/media/upload",
+        files={"file": ("my ride clip.mp4", clip_bytes, "video/mp4")},
+    )
+    assert r.status_code == 201, r.text
+    asset = r.json()
+    assert asset["filename"] == "my_ride_clip.mp4"
+    assert asset["has_audio"] is True
+    assert asset["probe"]["duration"] > 19
+    assert "INPUT" in asset["managed_path"].replace("\\", "/")
+    assert asset["probe"]["width"] == 640
+
+    dup = client.post(
+        f"/api/projects/{project['id']}/media/upload",
+        files={"file": ("my ride clip.mp4", clip_bytes, "video/mp4")},
+    )
+    assert dup.status_code == 201
+    assert dup.json()["filename"] == "my_ride_clip-1.mp4"
+
+    bad_type = client.post(
+        f"/api/projects/{project['id']}/media/upload",
+        files={"file": ("notes.txt", b"nope", "text/plain")},
+    )
+    assert bad_type.status_code == 415
+
+    insv = client.post(
+        f"/api/projects/{project['id']}/media/upload",
+        files={"file": ("raw.insv", b"xx", "application/octet-stream")},
+    )
+    assert insv.status_code == 415
+    assert "Insta360" in insv.json()["error"]["message"]
+
+    empty = client.post(
+        f"/api/projects/{project['id']}/media/upload",
+        files={"file": ("empty.mp4", b"", "video/mp4")},
+    )
+    assert empty.status_code == 400
+
+    r = client.get(f"/api/projects/{project['id']}/media")
+    assert len(r.json()["assets"]) == 2

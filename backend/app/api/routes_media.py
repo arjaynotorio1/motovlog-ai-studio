@@ -30,23 +30,16 @@ def _probe_entry_for(project_root: Path, filename: str) -> tuple[dict | None, li
     return entry, list(data.get("warnings") or [])
 
 
-def _ingest(db: Session, project: Project, src: Path, original_path: str | None) -> MediaAssetOut:
-    if not src.is_file():
-        raise error(400, "source_missing", f"file not found: {src}")
-    if src.suffix.lower() == ".insv":
-        raise error(415, "raw_insv", ".insv must be reframed to flat MP4 in Insta360 Studio first")
-    if src.suffix.lower() not in VIDEO_EXTS:
-        raise error(415, "unsupported_type", f"unsupported media type: {src.suffix}")
-
-    input_dir = Path(project.root_path) / "INPUT"
-    input_dir.mkdir(parents=True, exist_ok=True)
-    dest = input_dir / src.name
+def _dedupe(directory: Path, stem: str, suffix: str) -> Path:
+    dest = directory / f"{stem}{suffix}"
     n = 1
     while dest.exists():
-        dest = input_dir / f"{src.stem}-{n}{src.suffix}"
+        dest = directory / f"{stem}-{n}{suffix}"
         n += 1
-    shutil.copy2(src, dest)
+    return dest
 
+
+def _finalize_import(db: Session, project: Project, dest: Path, original_path: str | None) -> MediaAssetOut:
     rescan = suite_tools.project_state(project.root_path, "rescan")
     if not rescan.ok:
         raise error(500, "rescan_failed", f"project_state rescan exited {rescan.returncode}\n{rescan.output[-1500:]}")
@@ -71,6 +64,21 @@ def _ingest(db: Session, project: Project, src: Path, original_path: str | None)
     return _asset_out(asset, warnings)
 
 
+def _ingest(db: Session, project: Project, src: Path, original_path: str | None) -> MediaAssetOut:
+    if not src.is_file():
+        raise error(400, "source_missing", f"file not found: {src}")
+    if src.suffix.lower() == ".insv":
+        raise error(415, "raw_insv", ".insv must be reframed to flat MP4 in Insta360 Studio first")
+    if src.suffix.lower() not in VIDEO_EXTS:
+        raise error(415, "unsupported_type", f"unsupported media type: {src.suffix}")
+
+    input_dir = Path(project.root_path) / "INPUT"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    dest = _dedupe(input_dir, src.stem, src.suffix.lower())
+    shutil.copy2(src, dest)
+    return _finalize_import(db, project, dest, original_path)
+
+
 def _asset_out(asset: MediaAsset, warnings: list[str] | None = None) -> MediaAssetOut:
     entry = json.loads(asset.probe_json) if asset.probe_json else None
     return MediaAssetOut(
@@ -91,9 +99,34 @@ def import_media(project_id: str, body: dict, db: Session = Depends(get_db)):
     project = get_project_or_404(project_id, db)
     source_path = (body or {}).get("source_path")
     if not source_path:
-        raise error(400, "missing_source_path", "body must include source_path (M1 accepts local paths; multipart upload lands in a later revision)")
+        raise error(400, "missing_source_path", "body must include source_path, or use the /media/upload endpoint with a file")
     src = Path(source_path)
     return _ingest(db, project, src, str(src)).model_dump()
+
+
+@router.post("/upload", status_code=201)
+def upload_footage(project_id: str, file: UploadFile, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    original_name = Path(file.filename or "clip").name
+    suffix = Path(original_name).suffix.lower()
+    if suffix == ".insv":
+        raise error(415, "raw_insv", ".insv must be reframed to flat MP4 in Insta360 Studio first")
+    if suffix not in VIDEO_EXTS:
+        raise error(415, "unsupported_type", f"unsupported media type: {suffix or '(none)'}; allowed: {sorted(VIDEO_EXTS)}")
+
+    input_dir = Path(project.root_path) / "INPUT"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(original_name).stem).strip("._") or "clip"
+    dest = _dedupe(input_dir, safe_stem, suffix)
+    try:
+        with dest.open("wb") as out:
+            shutil.copyfileobj(file.file, out, length=1024 * 1024)
+    finally:
+        file.close()
+    if dest.stat().st_size == 0:
+        dest.unlink()
+        raise error(400, "empty_file", "uploaded file is empty")
+    return _finalize_import(db, project, dest, None).model_dump()
 
 
 @router.get("")
@@ -122,11 +155,7 @@ async def upload_music(project_id: str, file: UploadFile, db: Session = Depends(
     safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(original_name).stem).strip("._") or "track"
     music_dir = Path(project.root_path) / "AUDIO" / "music"
     music_dir.mkdir(parents=True, exist_ok=True)
-    dest = music_dir / f"{safe_stem}{suffix}"
-    n = 1
-    while dest.exists():
-        dest = music_dir / f"{safe_stem}-{n}{suffix}"
-        n += 1
+    dest = _dedupe(music_dir, safe_stem, suffix)
     dest.write_bytes(data)
 
     rescan = suite_tools.project_state(project.root_path, "rescan")

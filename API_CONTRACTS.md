@@ -48,7 +48,10 @@ Base URL: `http://127.0.0.1:8000`. All bodies are JSON unless noted. All IDs are
 ## Media
 
 ### `POST /api/projects/{project_id}/media`
-M1 (as built): JSON `{ "source_path": "D:/footage/ride.mp4" }` — server-side copy into `INPUT/` (the file is copied, never moved; the original stays untouched). Multipart upload is deferred to a later M1 revision.
+JSON `{ "source_path": "D:/footage/ride.mp4" }` — server-side copy into `INPUT/` (the file is copied, never moved; the original stays untouched).
+
+### `POST /api/projects/{project_id}/media/upload`
+Multipart (`file`) upload for footage — streamed to disk in chunks (no size cap beyond available disk). Same validation as path import: video extensions whitelist, raw `.insv` rejected (`415` with the Insta360 reframe message), empty file rejected (`400`). Stored as `INPUT/<safe-name>.<ext>` with `-N` dedupe suffixes, then rescan + probe run and a `MediaAsset` is returned (same shape as path import).
 → `201` with `MediaAsset`:
 ```json
 { "id": "…", "filename": "ride.mp4", "managed_path": "E:/Reels/losbanos-night/INPUT/ride.mp4",
