@@ -1,7 +1,24 @@
+import io
 import json
-import time
+import struct
+import wave
 
 from tests.conftest import poll_job
+
+
+def _tiny_wav_bytes(seconds: float = 2.0) -> bytes:
+    import math
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(22050)
+        frames = b"".join(
+            struct.pack("<h", int(12000 * math.sin(2 * math.pi * 440 * i / 22050)))
+            for i in range(int(22050 * seconds))
+        )
+        w.writeframes(frames)
+    return buf.getvalue()
 
 
 def test_health(client):
@@ -92,3 +109,52 @@ def test_end_to_end_fast_reel(client, fixture_clip):
     log_r = client.get(f"/api/jobs/{job['id']}/log")
     assert log_r.status_code == 200
     assert "stage fast_run" in log_r.text
+
+
+def test_music_upload_and_licensed_e2e(client, fixture_clip):
+    r = client.post("/api/projects", json={"name": "Music Upload", "duration_s": 10})
+    assert r.status_code == 201, r.text
+    project = r.json()
+    r = client.post(f"/api/projects/{project['id']}/media", json={"source_path": str(fixture_clip)})
+    assert r.status_code == 201
+
+    wav = _tiny_wav_bytes()
+    r = client.post(
+        f"/api/projects/{project['id']}/media/music",
+        files={"file": ("my night track.wav", wav, "audio/wav")},
+    )
+    assert r.status_code == 201, r.text
+    music = r.json()
+    assert music["filename"].endswith(".wav")
+    assert music["managed_path"].replace("\\", "/").endswith("AUDIO/music/my_night_track.wav")
+
+    dup = client.post(
+        f"/api/projects/{project['id']}/media/music",
+        files={"file": ("my night track.wav", wav, "audio/wav")},
+    )
+    assert dup.status_code == 201
+    assert dup.json()["filename"] == "my_night_track-1.wav"
+
+    bad = client.post(
+        f"/api/projects/{project['id']}/media/music",
+        files={"file": ("notes.txt", b"not audio", "text/plain")},
+    )
+    assert bad.status_code == 415
+
+    r = client.post(
+        f"/api/projects/{project['id']}/jobs",
+        json={"job_type": "fast_reel", "options": {
+            "duration_s": 6, "pace": "fast", "music_mode": "licensed",
+            "music_path": music["managed_path"],
+        }},
+    )
+    assert r.status_code == 202, r.text
+    job = poll_job(client, r.json()["id"], timeout_s=420)
+    assert job["status"] == "succeeded", json.dumps(job)[:3000]
+
+    r = client.get(f"/api/projects/{project['id']}/artifacts")
+    report = next(a for a in r.json()["artifacts"] if a["type"] == "fast_run_report")
+    r = client.get(f"/api/artifacts/{report['id']}/preview")
+    fast_report = r.json()
+    assert fast_report["music_licensed"] is True
+    assert fast_report["music"] is not None

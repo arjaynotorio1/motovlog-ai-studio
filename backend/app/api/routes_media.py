@@ -1,13 +1,14 @@
 import json
+import re
 import shutil
 from pathlib import Path
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..adapters import suite_tools
-from ..config import VIDEO_EXTS, settings
+from ..config import AUDIO_EXTS, VIDEO_EXTS, settings
 from ..db import get_db
 from ..models import MediaAsset, Project, new_id, utcnow_iso
 from ..schemas import MediaAssetOut
@@ -15,6 +16,8 @@ from .helpers import error
 from .routes_projects import get_project_or_404
 
 router = APIRouter(prefix="/api/projects/{project_id}/media", tags=["media"])
+
+MAX_MUSIC_BYTES = 200 * 1024 * 1024
 
 
 def _probe_entry_for(project_root: Path, filename: str) -> tuple[dict | None, list[str]]:
@@ -100,3 +103,39 @@ def list_media(project_id: str, db: Session = Depends(get_db)):
         select(MediaAsset).where(MediaAsset.project_id == project.id).order_by(MediaAsset.created_at)
     ).all()
     return {"assets": [_asset_out(a).model_dump() for a in rows]}
+
+
+@router.post("/music", status_code=201)
+async def upload_music(project_id: str, file: UploadFile, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    original_name = Path(file.filename or "track").name
+    suffix = Path(original_name).suffix.lower()
+    if suffix not in AUDIO_EXTS:
+        raise error(415, "unsupported_type", f"unsupported audio type: {suffix or '(none)'}; allowed: {sorted(AUDIO_EXTS)}")
+    data = await file.read()
+    if len(data) == 0:
+        raise error(400, "empty_file", "uploaded file is empty")
+    if len(data) > MAX_MUSIC_BYTES:
+        raise error(413, "too_large", f"music file exceeds {MAX_MUSIC_BYTES // (1024 * 1024)} MB limit")
+    await file.close()
+
+    safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(original_name).stem).strip("._") or "track"
+    music_dir = Path(project.root_path) / "AUDIO" / "music"
+    music_dir.mkdir(parents=True, exist_ok=True)
+    dest = music_dir / f"{safe_stem}{suffix}"
+    n = 1
+    while dest.exists():
+        dest = music_dir / f"{safe_stem}-{n}{suffix}"
+        n += 1
+    dest.write_bytes(data)
+
+    rescan = suite_tools.project_state(project.root_path, "rescan")
+    if not rescan.ok:
+        raise error(500, "rescan_failed", f"project_state rescan exited {rescan.returncode}\n{rescan.output[-1500:]}")
+
+    return {
+        "filename": dest.name,
+        "managed_path": str(dest),
+        "size_bytes": len(data),
+        "original_name": original_name,
+    }

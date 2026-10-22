@@ -43,6 +43,8 @@ export default function ProjectPage() {
   const [pace, setPace] = useState('medium')
   const [musicMode, setMusicMode] = useState('none')
   const [musicPath, setMusicPath] = useState('')
+  const [musicFileName, setMusicFileName] = useState('')
+  const [uploadingMusic, setUploadingMusic] = useState(false)
   const [launching, setLaunching] = useState(false)
 
   const [logText, setLogText] = useState('')
@@ -134,6 +136,25 @@ export default function ProjectPage() {
       setError(e.message)
     } finally {
       setImporting(false)
+    }
+  }
+
+  async function onMusicPicked(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || !id) return
+    setUploadingMusic(true)
+    setError('')
+    setNotice('')
+    try {
+      const up = await api.uploadMusic(id, file)
+      setMusicPath(up.managed_path)
+      setMusicFileName(up.filename)
+      setNotice(`Uploaded ${up.filename}`)
+    } catch (e: any) {
+      setError(e.message)
+    } finally {
+      setUploadingMusic(false)
     }
   }
 
@@ -296,14 +317,27 @@ export default function ProjectPage() {
             </select>
           </label>
           {musicMode !== 'none' && (
-            <label>
-              track path
-              <input
-                placeholder="E:\music\track.mp3"
-                value={musicPath}
-                onChange={(e) => setMusicPath(e.target.value)}
-              />
-            </label>
+            <>
+              <label>
+                music file
+                <input type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.flac,.ogg" onChange={onMusicPicked} disabled={uploadingMusic} />
+              </label>
+              <label>
+                or track path
+                <input
+                  placeholder="E:\music\track.mp3"
+                  value={musicPath}
+                  onChange={(e) => {
+                    setMusicPath(e.target.value)
+                    setMusicFileName('')
+                  }}
+                />
+              </label>
+              {uploadingMusic && <span className="muted">uploading…</span>}
+              {!uploadingMusic && musicFileName && (
+                <span className="notice">using uploaded: {musicFileName}</span>
+              )}
+            </>
           )}
           <button disabled={launching || busy || assets.length === 0}>
             {launching ? 'Launching…' : 'Run fast reel'}

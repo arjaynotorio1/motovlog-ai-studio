@@ -180,6 +180,22 @@ export const api = {
     }),
   listMedia: (projectId: string) =>
     request<{ assets: MediaAsset[] }>(`/api/projects/${projectId}/media`),
+  uploadMusic: async (projectId: string, file: File): Promise<{ filename: string; managed_path: string; size_bytes: number }> => {
+    const form = new FormData()
+    form.append('file', file)
+    const res = await fetch(`/api/projects/${projectId}/media/music`, { method: 'POST', body: form })
+    let body: any = null
+    try {
+      body = await res.json()
+    } catch {
+      body = null
+    }
+    if (!res.ok) {
+      const err = body?.error ?? { code: 'unknown', message: `HTTP ${res.status}` }
+      throw new ApiError(res.status, err.code, err.message)
+    }
+    return body
+  },
   createJob: (projectId: string, body: { job_type: string; options: Record<string, unknown> }) =>
     request<Job>(`/api/projects/${projectId}/jobs`, {
       method: 'POST',

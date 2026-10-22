@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-10-22 — Music file picker
+
+**Added**
+- Music upload: `POST /api/projects/{id}/media/music` (multipart, ≤ 200 MB, audio extensions only). Copies the track into the project at `AUDIO/music/` (deduplicated) so jobs can use a managed path instead of a hand-typed one.
+- Job form: "music file" picker uploads on selection and fills the track path automatically; manual path entry still available as an override.
+
+**Verified**
+- 48 tests passing, including upload happy path/duplicate/bad-type and an end-to-end licensed-music render (`music_licensed: true` in the run report).
+
 ## 2026-10-22 — Milestones 4–8: chat, publishing, scheduler, launcher
 
 **Added (M4 — AI-assisted production)**
