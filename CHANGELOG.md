@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-10-28 — n8n publishing integration live (stub workflow)
+
+**Added**
+- n8n workflow **"Motovlog Publish (STUB)"** (id `4TKoORFPkDzndff9`, active): webhook `motovlog-publish` with `X-Studio-Secret` check, per-platform item build, callback to `/api/publish/callback` (`published` + `stub-<platform>` external id), JSON response. Built and activated programmatically via the n8n public API; the n8n **API key is stored in Windows Credential Manager** (`n8n_api_key`) and never in files or logs.
+- `start-platform.ps1 -EnablePublishing` now also waits for the webhook endpoint to register (n8n `healthz` can be green before registration; publishing would 404).
+
+**Fixed**
+- Callback race: a fast workflow reports its callback while the webhook call is still in flight; submission no longer downgrades callback-set states (`published`/`failed` stick).
+
+**Verified (live, real services)**
+- Dry run: payload built, `instagram_reels: dry_run`.
+- End-to-end: approve → publish now → n8n execution success → callback → **`youtube_shorts: published ext=stub-youtube_shorts`**; earlier stuck jobs completed via the documented callback replay.
+- Duplicate protection live: identical publish → **409 duplicate_publish**; retry refuses non-failed jobs (`not_retryable`).
+- Backend suite still **50/50**.
+- Real platform posting remains deliberately unimplemented in the workflow (stub branches) — requires the user's OAuth credentials in n8n and an explicit authorization for the first real post.
+
 ## 2026-10-28 — Milestone 9: unified runtime & lifecycle management
 
 **Added**

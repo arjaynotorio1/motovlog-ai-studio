@@ -125,6 +125,15 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 - [x] Backend: `active_jobs` in /api/health; publish config file fallback (env wins) with unit test; conftest create_all fix for order-independent tests — **50/50 pytest passing**
 - [x] Test-project artifacts cleaned from E:\Reels and app.db after each verification run
 
+## n8n publishing integration (M9 follow-up) ✅ COMPLETE (2026-10-28)
+
+- [x] n8n API key stored in Windows Credential Manager (never printed/logged/committed)
+- [x] Workflow "Motovlog Publish (STUB)" created + activated via n8n public API: secret-gated webhook → per-platform items → callback → response
+- [x] Launcher waits for webhook registration after n8n health (404 race fixed)
+- [x] Callback race fixed: submission never downgrades callback-set states
+- [x] Live verification: dry run ✓ · end-to-end publish → `published ext=stub-youtube_shorts` ✓ · duplicate 409 ✓ · retry refusal on non-failed ✓ · backend 50/50 ✓
+- [ ] **User actions for real posting:** add Instagram/YouTube OAuth credentials in n8n, replace the STUB branches, authorize the first real post (then start with `-EnablePublishing`)
+
 ## Standing chores
 
 - [x] `CHANGELOG.md` maintained per milestone (M0–M9)

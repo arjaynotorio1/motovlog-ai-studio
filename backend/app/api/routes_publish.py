@@ -109,9 +109,12 @@ def _submit_publish_job(db: Session, job: PublishJob) -> PublishJob:
         job.submitted_at = utcnow_iso()
         job.last_error = None
         for res in db.scalars(select(PublishResult).where(PublishResult.publish_job_id == job.id)):
-            res.state = "submitted"
-            res.detail = (detail or "")[:2000] or None
-            res.updated_at = utcnow_iso()
+            # A fast workflow can report its callback (published/failed) while
+            # the webhook call is still in flight - never downgrade that.
+            if res.state == "pending":
+                res.state = "submitted"
+                res.detail = (detail or "")[:2000] or None
+                res.updated_at = utcnow_iso()
     else:
         job.status = "failed"
         job.last_error = detail

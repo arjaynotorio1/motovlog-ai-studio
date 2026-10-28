@@ -99,3 +99,7 @@ The platform runs as two native Windows processes started by one launcher: the s
 ## D22 — Publishing stays opt-in per launch
 **Date:** 2026-10-28 · **Status:** accepted
 `-EnablePublishing` is a per-launch switch: it provisions/reads the webhook secret from the credential store and writes the URL marker; a normal start removes the marker so the studio always comes up with publishing refused (`webhook_not_configured`) until explicitly enabled again. Real publishing additionally requires an approved artifact (D18) and a live n8n workflow; a dry run remains available without any of these.
+
+## D23 — n8n integration ships as an active STUB workflow; secrets stay in the credential store
+**Date:** 2026-10-28 · **Status:** accepted
+The n8n side is a workflow named "Motovlog Publish (STUB)" created via n8n's public API and activated: webhook (secret-gated) → per-platform items → callback (`published`, `stub-<platform>` ids) → response. The n8n API key used to manage it lives in Windows Credential Manager (`n8n_api_key`), same rule as every other secret. The stub deliberately does NOT post to any platform: replacing the stub branches with real platform nodes requires the user's own OAuth credentials inside n8n plus an explicit authorization for the first real post. Two integration facts learned and encoded: n8n `healthz` can pass before production webhooks register (launcher now polls the endpoint), and fast workflows can callback mid-webhook-call (the studio never downgrades callback-set states).

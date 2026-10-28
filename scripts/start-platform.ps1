@@ -113,6 +113,27 @@ if (Test-Path (Join-Path $env:APPDATA "npm\node_modules\n8n\bin\n8n")) {
         Write-Warning "         First n8n start can take a while; re-run this script to retry."
     } else {
         Write-Host "[n8n]    healthy (n8n editor: http://127.0.0.1:$N8nPort)."
+        if ($EnablePublishing) {
+            # healthz can be green before n8n registers the active workflow's
+            # production webhook - publishing would 404. Poll until the
+            # endpoint exists (any non-404 response proves registration).
+            Write-Host "[publish] waiting for the n8n webhook endpoint to register..."
+            $deadline = (Get-Date).AddSeconds(60)
+            $registered = $false
+            while ((Get-Date) -lt $deadline -and -not $registered) {
+                try {
+                    $null = Invoke-WebRequest -Uri "http://127.0.0.1:$N8nPort/webhook/motovlog-publish" -Method Post -Body "{}" -ContentType "application/json" -TimeoutSec 5 -UseBasicParsing
+                    $registered = $true
+                } catch {
+                    $code = 0
+                    if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
+                    if ($code -ne 404 -and $code -ne 0) { $registered = $true }
+                    else { Start-Sleep -Milliseconds 800 }
+                }
+            }
+            if ($registered) { Write-Host "[publish] webhook endpoint ready." }
+            else { Write-Warning "[publish] /webhook/motovlog-publish did not register within 60s - is the n8n workflow active?" }
+        }
     }
 }
 
