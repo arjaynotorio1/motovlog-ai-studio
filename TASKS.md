@@ -114,8 +114,19 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 
 **Acceptance:** configured provider test succeeds **or** provides an accurate actionable failure — demonstrated both in tests (fake server: success + 401) and live (Z.ai 401 with hint); secrets never appear in frontend responses or logs — asserted in tests.
 
+## Milestone 9 — Unified runtime & lifecycle management ✅ COMPLETE (2026-10-28)
+
+- [x] `start-platform.cmd/.ps1` + `stop-platform.cmd/.ps1`: one shortcut starts studio + n8n natively, health-gated, browser after readiness, `-NoBrowser`/`-Rebuild` supported; studio-only scripts unchanged and still working
+- [x] Idempotent startup: owned running services are reused; foreign processes on our ports are reported, never killed
+- [x] Safe shutdown: ownership via pidfile + uvicorn signature + repo ancestry (venv redirector discovery, D21); reverse order (studio → n8n); active renders require explicit confirmation (timeout defaults No); listeners confirmed gone; incomplete stops exit non-zero
+- [x] Publishing integration without secrets in files: `-EnablePublishing` writes a URL-only marker + secret stays in Windows Credential Manager; normal start removes the marker (D22); secret never printed (asserted in tests)
+- [x] Docker: not a dependency; native n8n via existing npm install; no logon auto-start; no .exe (per requirements)
+- [x] `scripts/test-platform.ps1` lifecycle suite — **35/35 passing**: cold start, repeated start, publishing flag on/off + secret redaction, foreign-port conflict, active-work protection, render completion with platform up, graceful + repeated stop, restart recovery, data preservation (E:\Reels, suite untouched, SQLite integrity, credential present)
+- [x] Backend: `active_jobs` in /api/health; publish config file fallback (env wins) with unit test; conftest create_all fix for order-independent tests — **50/50 pytest passing**
+- [x] Test-project artifacts cleaned from E:\Reels and app.db after each verification run
+
 ## Standing chores
 
-- [x] `CHANGELOG.md` maintained per milestone (M0–M8)
+- [x] `CHANGELOG.md` maintained per milestone (M0–M9)
 - [ ] Session notes at the end of substantial sessions (`docs/session-notes/`) — optional, deferred
 - [x] Milestone status updated here and in `IMPLEMENTATION_PLAN.md` at each close

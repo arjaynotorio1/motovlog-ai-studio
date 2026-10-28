@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 from dataclasses import dataclass, field
@@ -8,6 +9,34 @@ DATA_DIR = Path(os.getenv("STUDIO_DATA_DIR", BASE_DIR / "data"))
 LOGS_DIR = Path(os.getenv("STUDIO_LOGS_DIR", DATA_DIR / "logs"))
 DB_PATH = Path(os.getenv("STUDIO_DB_PATH", DATA_DIR / "app.db"))
 DB_URL = os.getenv("STUDIO_DB_URL", f"sqlite:///{DB_PATH.as_posix()}")
+
+PUBLISH_CONFIG_PATH = DATA_DIR / "publish_config.json"
+
+
+def _n8n_webhook_url_default() -> str:
+    env = os.getenv("STUDIO_N8N_WEBHOOK_URL", "").strip()
+    if env:
+        return env
+    try:
+        if PUBLISH_CONFIG_PATH.is_file():
+            return str(json.loads(PUBLISH_CONFIG_PATH.read_text(encoding="utf-8")).get("webhook_url", "")).strip()
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def _n8n_webhook_secret_default() -> str:
+    env = os.getenv("STUDIO_N8N_WEBHOOK_SECRET", "").strip()
+    if env:
+        return env
+    try:
+        from .providers.secrets import SERVICE, _account
+
+        import keyring
+
+        return keyring.get_password(SERVICE, _account("n8n_webhook_secret")) or ""
+    except Exception:
+        return ""
 
 
 def _default_suite_root() -> str:
@@ -30,8 +59,8 @@ class Settings:
         o.strip() for o in os.getenv("STUDIO_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
         if o.strip()
     ])
-    n8n_webhook_url: str = field(default_factory=lambda: os.getenv("STUDIO_N8N_WEBHOOK_URL", "").strip())
-    n8n_webhook_secret: str = field(default_factory=lambda: os.getenv("STUDIO_N8N_WEBHOOK_SECRET", "").strip())
+    n8n_webhook_url: str = field(default_factory=_n8n_webhook_url_default)
+    n8n_webhook_secret: str = field(default_factory=_n8n_webhook_secret_default)
     timezone_name: str = field(default_factory=lambda: os.getenv("STUDIO_TIMEZONE", "Asia/Manila"))
 
     @property

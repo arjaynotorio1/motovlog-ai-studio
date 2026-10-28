@@ -296,6 +296,9 @@ Publishing must never happen merely because an AI suggested it. Approval must re
 ### Milestone 8 — Optional voice and specialist agents
 **Status: CLOSED (2026-10-22).** Voice not implemented (optional, no demand); no specialist agents added — the validated chat action interface is the extension seam (D20).
 
+### Milestone 9 — Unified runtime and lifecycle management (added 2026-10-28, user-initiated)
+**Status: COMPLETE (2026-10-28).** One shortcut (`start-platform.cmd`) starts studio + native n8n, health-gated, idempotent; `stop-platform.cmd` stops only demonstrably-owned processes in reverse order, refusing to interrupt active renders without explicit confirmation. Publishing stays opt-in per launch via a URL-only marker + credential-store secret (D21–D22). Docker deferred indefinitely; no logon auto-start; no .exe. Verified by `scripts/test-platform.ps1` — **35/35 lifecycle assertions** plus **50/50 backend tests**; data preservation (E:\Reels, app.db, Credential Manager, suite, ~/.n8n) asserted in every run.
+
 ## 13. Testing strategy
 
 At minimum, add:

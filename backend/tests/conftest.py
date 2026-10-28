@@ -19,6 +19,8 @@ from app.main import app  # noqa: E402
 from app.models import Base, Project, Job  # noqa: E402
 from app.db import engine  # noqa: E402
 
+Base.metadata.create_all(engine)
+
 
 @pytest.fixture(scope="session")
 def fixture_clip() -> Path:

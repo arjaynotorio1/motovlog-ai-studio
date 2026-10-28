@@ -5,13 +5,23 @@ Local-first web console around the [Motovlog Production Suite](C:/Users/pcuser/D
 - Plan: `IMPLEMENTATION_PLAN.md` · Recon: `RECON_REPORT.md` · Architecture: `ARCHITECTURE.md`
 - API: `API_CONTRACTS.md` · DB: `DATABASE_SCHEMA.md` · Decisions: `DECISIONS.md` · Tasks: `TASKS.md`
 
-## Quick start (recommended)
+## Quick start (recommended) — the whole platform
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\start-studio.ps1
+double-click  start-platform.cmd      (or: powershell -File scripts\start-platform.ps1)
 ```
 
-Checks/creates the venv, installs requirements, applies migrations, builds the frontend if needed, starts one server on http://127.0.0.1:8000 (UI + API together) and opens your browser. `scripts\stop-studio.ps1` stops it.
+One command, in order: venv/deps/migrations check → **studio** started detached (http://127.0.0.1:8000, UI + API) → **n8n** started detached (http://127.0.0.1:5678) → both health-gated → browser opens the studio. Re-running it is safe: running services are detected and reused, nothing is duplicated.
+
+```powershell
+double-click  stop-platform.cmd       (or: powershell -File scripts\stop-platform.ps1)
+```
+
+Stops only processes the platform demonstrably owns (pidfile + signature + ancestry — never by port alone), studio before n8n. If a render is running it **asks first** (30 s timeout defaults to No; `-Force` skips the question). Scheduled publishes stay stored and resume on next start.
+
+**Publishing is disabled by default.** To enable it for a session (after your n8n workflow exists and a dry-run succeeded): `start-platform.ps1 -EnablePublishing` — the webhook URL is passed via a non-secret marker file and the secret is read by the backend from the Windows Credential Store; it is never printed or written to disk.
+
+Studio-only start (no n8n): `start-studio.cmd` as before. Lifecycle self-test: `scripts\test-platform.ps1` (stops and restarts everything; ~6 min).
 
 ## Development mode (hot reload)
 
@@ -62,10 +72,11 @@ The payload carries the local file path (`media_delivery: local_path`), so n8n m
 
 ## Operations
 
-- **Update:** `git pull` (if remoted), then re-run `scripts\start-studio.ps1` — migrations and frontend build are applied automatically. Rebuild manually with `-Rebuild`.
-- **Backup:** copy `backend\data\` (SQLite DB + job logs). Projects/media live under the projects root and are the suite's own files.
-- **Recovery:** all state is durable — restart the app and queued jobs re-enqueue, scheduled publishes fire when due, interrupted submissions are marked failed with an explicit error.
-- **Logs:** backend console; per-job logs under `backend\data\logs\`.
+- **Update:** `git pull`, then re-run `start-platform.cmd` — migrations and the frontend build are applied automatically (`-Rebuild` to force).
+- **Backup:** copy `backend\data\` (SQLite + job logs + studio.pid). Projects/media live under the projects root (`E:\Reels`); n8n workflows/credentials live in `~\.n8n`; provider/publishing secrets live in Windows Credential Manager.
+- **Recovery:** all state is durable. Restart the platform and queued render jobs re-enqueue, interrupted ones are marked failed explicitly, scheduled publishes fire when due. SQLite runs in WAL mode; `PRAGMA integrity_check` is exercised by the lifecycle tests.
+- **Logs:** per-service logs under `backend\data\logs\` (`uvicorn-*.log`, `n8n-*.log`, per-job logs) — never deleted by start/stop.
+- **Browser independence:** renders run in the backend worker, not the browser — close the tab any time.
 
 ## Tests
 

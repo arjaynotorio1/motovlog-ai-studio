@@ -28,6 +28,8 @@ def test_health(client):
     assert body["db_ok"] is True
     assert body["suite_tools_found"] is True
     assert body["ffmpeg_found"] is True
+    assert "active_jobs" in body
+    assert isinstance(body["active_jobs"], int)
 
 
 def test_project_create_and_get(client):

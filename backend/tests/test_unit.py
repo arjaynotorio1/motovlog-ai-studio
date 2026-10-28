@@ -9,6 +9,25 @@ from app.models import Job
 from app.schemas import JobOptions
 
 
+def test_publish_config_file_fallback(tmp_path, monkeypatch):
+    import json
+
+    from app import config
+
+    marker = tmp_path / "publish_config.json"
+    marker.write_text(json.dumps({"webhook_url": "http://127.0.0.1:5678/webhook/motovlog-publish"}), encoding="utf-8")
+    monkeypatch.setattr(config, "PUBLISH_CONFIG_PATH", marker)
+    monkeypatch.delenv("STUDIO_N8N_WEBHOOK_URL", raising=False)
+    assert config.Settings().n8n_webhook_url == "http://127.0.0.1:5678/webhook/motovlog-publish"
+
+    monkeypatch.setenv("STUDIO_N8N_WEBHOOK_URL", "http://env-wins/webhook")
+    assert config.Settings().n8n_webhook_url == "http://env-wins/webhook"
+
+    monkeypatch.delenv("STUDIO_N8N_WEBHOOK_URL", raising=False)
+    marker.unlink()
+    assert config.Settings().n8n_webhook_url == ""
+
+
 def test_slugify_basic():
     assert slugify("Los Banos Night Ride") == "los-banos-night-ride"
 

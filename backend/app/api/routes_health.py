@@ -1,10 +1,11 @@
 from fastapi import APIRouter, Depends
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
 from ..jobs import scheduler
+from ..models import Job
 
 router = APIRouter(prefix="/api", tags=["health"])
 
@@ -21,6 +22,12 @@ def health(db: Session = Depends(get_db)):
         publish = scheduler.pending_counts()
     except Exception:
         publish = {"publish_scheduled": 0, "publish_failed": 0, "publish_overdue": 0}
+    try:
+        active_jobs = int(db.scalar(
+            select(func.count()).select_from(Job).where(Job.status.in_(["queued", "running"]))
+        ) or 0)
+    except Exception:
+        active_jobs = 0
     body = {
         "status": "ok" if (db_ok and checks["suite_tools_found"] and checks["ffmpeg_found"]) else "degraded",
         "version": "0.1.0",
@@ -29,6 +36,7 @@ def health(db: Session = Depends(get_db)):
         "db_ok": db_ok,
         "n8n_webhook_configured": bool(settings.n8n_webhook_url),
         "timezone": settings.timezone_name,
+        "active_jobs": active_jobs,
         **checks,
         **publish,
     }

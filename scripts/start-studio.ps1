@@ -1,5 +1,6 @@
 # Motovlog AI Studio launcher (Windows)
-# Starts the backend (which also serves the built frontend) and opens the UI.
+# Starts the backend (which also serves the built frontend) in the foreground and opens the UI.
+# For the full platform (studio + n8n), use start-platform.ps1 instead.
 param(
     [int]$Port = 8000,
     [switch]$NoBrowser,
@@ -8,45 +9,20 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$backend = Join-Path $repoRoot "backend"
-$frontend = Join-Path $repoRoot "frontend"
-$venvPython = Join-Path $backend ".venv\Scripts\python.exe"
+. (Join-Path $PSScriptRoot "common.ps1")
 
 Write-Host "== Motovlog AI Studio =="
 
-if (-not (Test-Path $venvPython)) {
-    Write-Host "[setup] creating backend venv..."
-    python -m venv (Join-Path $backend ".venv")
-    if ($LASTEXITCODE -ne 0) { throw "python not found or venv creation failed. Install Python 3.10+ first." }
-}
+$venvPython = Initialize-StudioBackend -RepoRoot $repoRoot -Rebuild:$Rebuild
+$backend = Join-Path $repoRoot "backend"
 
-& $venvPython -c "import fastapi, uvicorn, sqlalchemy, alembic, keyring, numpy" 2>$null
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "[setup] installing backend requirements..."
-    & $venvPython -m pip install --quiet -r (Join-Path $backend "requirements.txt")
-    if ($LASTEXITCODE -ne 0) { throw "pip install failed." }
-}
-
-if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-    Write-Warning "ffmpeg not on PATH - suite tools may still find it via known install roots."
-}
-
-Write-Host "[db] applying migrations..."
-& $venvPython -m alembic -c (Join-Path $backend "alembic.ini") upgrade head
-if ($LASTEXITCODE -ne 0) { throw "migration failed." }
-
-if ($Rebuild -or -not (Test-Path (Join-Path $frontend "dist\index.html"))) {
-    Write-Host "[ui] building frontend..."
-    Push-Location $frontend
-    if (-not (Test-Path (Join-Path $frontend "node_modules"))) { npm install --silent }
-    npm run build
-    Pop-Location
-    if ($LASTEXITCODE -ne 0) { throw "frontend build failed." }
-}
-
-$existing = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+$existing = Get-ListenerPid -Port $Port
 if ($existing) {
-    Write-Warning "port $Port is already in use (pid $($existing.OwningProcess)). Assuming the studio is already running."
+    if (Test-PlatformOwned -ProcessId $existing -Kind "studio" -RepoRoot $repoRoot) {
+        Write-Host "[run] studio already running on http://127.0.0.1:$Port (pid $existing) - reusing it."
+    } else {
+        Write-Warning "port $Port is in use by an unrecognized process (pid $existing) - not touching it."
+    }
     if (-not $NoBrowser) { Start-Process "http://127.0.0.1:$Port" }
     exit 0
 }

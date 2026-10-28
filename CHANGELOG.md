@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-10-28 — Milestone 9: unified runtime & lifecycle management
+
+**Added**
+- `start-platform.cmd/.ps1`: one-command platform start — studio (detached, WMI) + n8n (native npm), health-gated startup with actionable errors, browser opens after readiness, `-NoBrowser/-Rebuild/-Port/-N8nPort`, idempotent (owned services reused, foreign port users reported and never killed).
+- `stop-platform.cmd/.ps1`: ownership-verified shutdown (studio pidfile + uvicorn signature + repo ancestry — the venv redirector made exe-path checks useless), reverse dependency order, `taskkill /T` so render children die with the parent, explicit confirmation before interrupting active renders (30 s timeout defaults No), listener-gone verification, non-zero exit on incomplete shutdown.
+- `scripts/test-platform.ps1`: 35-assertion lifecycle suite (cold/repeated start, publishing flag + secret redaction, foreign-port conflict, active-work protection, browser-independent render completion, graceful/repeated stop, restart recovery, data preservation incl. SQLite integrity).
+- `/api/health` now reports `active_jobs`; publish config can resolve from a URL-only marker file (env still wins) so WMI-detached services get publishing intent without secrets in files.
+
+**Fixed along the way (each found by the lifecycle tests)**
+- PS 5.1: redirected native stderr under `ErrorActionPreference=Stop` terminated the launcher at Alembic's INFO banner — pre-flight now runs with `Continue` (+ alembic retry for post-stop DB handle release).
+- PS 5.1: spaced `-File`/`-ArgumentList` paths truncate intermittently — children now run from the scripts dir with relative names.
+- PS 5.1: `.Count` on a scalar pipeline result is empty — `@()` wrapping in the suite.
+- Test-order dependency: conftest now create_all's the throwaway test DB.
+
+**Verified**: lifecycle suite **35/35** (337 s) · backend suite **50/50** · platform left running with publishing disabled · test artifacts cleaned.
+
 ## 2026-10-22 — Footage file picker
 
 **Added**
