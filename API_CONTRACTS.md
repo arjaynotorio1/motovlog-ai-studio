@@ -153,6 +153,9 @@ Errors are classified (`unreachable | timeout | http_401 | http_403 | http_404 |
 
 ## Chat (M4)
 
+### `POST /api/projects/{project_id}/generate-caption`
+Drafts a caption using the enabled AI provider (one short request). Returns `{ title, description, hashtags: [...] }` — nothing is stored; the draft is meant to prefill the publish form for user review/editing. Hashtags are sanitized (`#`, lowercase, underscores; deduplicated; max 8). `409 no_provider` if no provider is enabled; `502 provider_error` if the model reply is unusable (the reply parser tolerates fences and surrounding prose).
+
 ### `POST /api/projects/{project_id}/chat`
 `{ "message": string }` → assistant message:
 `{ id, role: "assistant", content, actions: [{type, options?, target?}], question, status, warnings, created_at }`.

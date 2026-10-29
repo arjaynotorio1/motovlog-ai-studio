@@ -84,6 +84,12 @@ def fake_provider():
                         reply = user_text.split("PLAN:", 1)[1].split("|||", 1)[0].strip()
                     elif "BAD:" in user_text:
                         reply = user_text.split("BAD:", 1)[1].split("|||", 1)[0].strip()
+                    elif "caption" in user_text.lower():
+                        reply = json.dumps({
+                            "title": "Night Ride Through the City",
+                            "description": "Full send through empty streets after midnight.",
+                            "hashtags": ["#motovlog", "#night Ride!", "#streetriding", "#NightRide"],
+                        })
                     else:
                         reply = json.dumps({
                             "reply": "I can cut a reel for you.",
@@ -93,6 +99,12 @@ def fake_provider():
                     self._send(200, {
                         "id": "chatcmpl-test",
                         "choices": [{"message": {"role": "assistant", "content": reply}}],
+                    })
+                    return
+                if model == "caption-bad":
+                    self._send(200, {
+                        "id": "chatcmpl-bad",
+                        "choices": [{"message": {"role": "assistant", "content": "definitely not json"}}],
                     })
                     return
                 self._send(200, {

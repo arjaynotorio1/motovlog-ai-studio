@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-10-29 — AI caption drafting
+
+**Added**
+- `POST /api/projects/{id}/generate-caption`: provider-backed draft of title + description + hashtags from project context (footage/QC-aware), returned for the form only — never stored, never auto-published. Hashtags sanitized and deduplicated; reply parser tolerates fences/prose.
+- Publish panel: "Generate draft" button fills the three fields; **manual input remains the primary path** and always wins — the draft is just a starting point to review and edit.
+
+**Fixed**
+- Test race: the app's background scheduler thread could submit a due publish job before the deterministic scheduler test's manual call — the test now stops the loop first (product behavior unchanged).
+- Recovered `test_m4.py` corrupted by an abrupt PC restart from git before continuing.
+
+**Verified**
+- Backend suite **53/53** (3 new caption tests via fake provider: happy path with messy hashtags sanitized, invalid model output, no provider).
+- Live: real GLM draft generated for the demo project ("Mixed Streets, Full Send" + 5 hashtags).
+
 ## 2026-10-28 — n8n publishing integration live (stub workflow)
 
 **Added**

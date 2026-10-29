@@ -132,3 +132,38 @@ def test_chat_question_flow_and_history(client, fixture_clip, fake_provider, mon
     r = client.get(f"/api/projects/{project_id}/chat")
     history = r.json()["messages"]
     assert [m["role"] for m in history] == ["user", "assistant"]
+
+
+def test_generate_caption_happy_path(client, fixture_clip, fake_provider, monkeypatch):
+    base, _ = fake_provider
+    _enable_chat_provider(client, base, monkeypatch)
+    project_id = _setup_project(client, fixture_clip)
+
+    r = client.post(f"/api/projects/{project_id}/generate-caption", json={})
+    assert r.status_code == 200, r.text
+    caption = r.json()
+    assert caption["title"] == "Night Ride Through the City"
+    assert "empty streets" in caption["description"]
+    assert caption["hashtags"] == ["#motovlog", "#night_ride", "#streetriding", "#nightride"]
+
+
+def test_generate_caption_invalid_model_output(client, fixture_clip, fake_provider, monkeypatch):
+    base, _ = fake_provider
+    monkeypatch.setattr(secrets, "SERVICE", "MotovlogAIStudioTest")
+    r = client.put(
+        "/api/settings/providers/zai_glm",
+        json={"base_url": base, "model": "caption-bad", "enabled": True, "api_key": "good-key-123456"},
+    )
+    assert r.status_code == 200
+    project_id = _setup_project(client, fixture_clip)
+    r = client.post(f"/api/projects/{project_id}/generate-caption", json={})
+    assert r.status_code == 502
+    assert "not valid JSON" in r.json()["error"]["message"]
+
+
+def test_generate_caption_requires_provider(client, fixture_clip, monkeypatch):
+    monkeypatch.setattr(secrets, "SERVICE", "MotovlogAIStudioTestNone")
+    project_id = _setup_project(client, fixture_clip)
+    r = client.post(f"/api/projects/{project_id}/generate-caption", json={})
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "no_provider"

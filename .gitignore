@@ -22,6 +22,7 @@ Thumbs.db
 # Environment / secrets — never commit
 .env
 .env.*
+external_docs/
 
 # Large media — never commit footage or renders
 *.mp4

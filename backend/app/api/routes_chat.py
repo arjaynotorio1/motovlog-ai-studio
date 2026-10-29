@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 from fastapi import APIRouter, Depends
@@ -207,6 +208,113 @@ def chat_history(project_id: str, db: Session = Depends(get_db)):
         .order_by(ChatMessage.created_at, ChatMessage.id).limit(200)
     ).all()
     return {"messages": [_message_out(m) for m in rows]}
+
+
+CAPTION_SYSTEM_PROMPT = """You write short social media captions for motorcycle riding reels (POV/street rides).
+
+Return ONLY a JSON object, no markdown fences, exactly:
+{"title": string, "description": string, "hashtags": [string]}
+
+Rules:
+- title: max 90 characters, punchy, no clickbait, no quotes inside
+- description: max 400 characters, one or two sentences that make a viewer want to watch
+- hashtags: 4 to 6 items, each starting with '#', lowercase letters/numbers/underscores only, no spaces, relevant to motorcycle street riding (e.g. #motovlog #streetriding)
+- Match the tone of the ride context you are given; never invent events that are not implied by it."""
+
+
+class CaptionRequest(BaseModel):
+    artifact_id: str | None = None
+
+
+def _caption_context(db: Session, project: Project) -> str:
+    lines = [
+        f"Project: {project.name}",
+        f"Target platform: {project.platform}",
+    ]
+    latest_final = db.scalars(
+        select(Artifact).where(Artifact.project_id == project.id, Artifact.type == "final_video")
+        .order_by(Artifact.created_at.desc()).limit(1)
+    ).first()
+    if latest_final:
+        lines.append(f"Reel file: {Path(latest_final.path).name}")
+    else:
+        lines.append("No final render yet.")
+    latest_qc = db.scalars(
+        select(Artifact).where(Artifact.project_id == project.id, Artifact.type == "qc_report")
+        .order_by(Artifact.created_at.desc()).limit(1)
+    ).first()
+    if latest_qc:
+        try:
+            qc = json.loads(Path(latest_qc.path).read_text(encoding="utf-8"))
+            lines.append(
+                f"QC scores: overall {qc.get('overall_score')}, editing {qc.get('editing_score')}, "
+                f"visual {qc.get('visual_score')}, audio {qc.get('audio_score')}"
+            )
+        except (OSError, json.JSONDecodeError):
+            pass
+    return "\n".join(lines)
+
+
+def _sanitize_hashtag(tag: str) -> str | None:
+    cleaned = tag.strip().lower()
+    if not cleaned.startswith("#"):
+        cleaned = f"#{cleaned}"
+    body = re.sub(r"\s+", "_", cleaned[1:])
+    cleaned = "#" + re.sub(r"[^a-z0-9_]", "", body)
+    return cleaned if len(cleaned) > 1 else None
+
+
+@router.post("/projects/{project_id}/generate-caption")
+def generate_caption(project_id: str, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    defn, row, key = _resolve_provider(db)
+    if defn is None:
+        raise error(
+            409, "no_provider",
+            "no enabled AI provider with a stored key. Open Settings, add a key, "
+            "enable the provider, and test the connection first.",
+        )
+    result = clients.complete(
+        protocol=defn.protocol,
+        api_key=key,
+        base_url=row.base_url,
+        model=row.model,
+        system_prompt=CAPTION_SYSTEM_PROMPT + "\n\nRide context:\n" + _caption_context(db, project),
+        history=[{"role": "user", "content": "Generate one caption option for this reel."}],
+        timeout=45.0,
+        max_tokens=600,
+    )
+    if not result.ok:
+        raise error(502, "provider_error", f"{defn.display} request failed ({result.error_code}): {result.error_message}")
+
+    text = (result.reply_preview or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+        text = text.strip()
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start == -1 or end <= start:
+            raise error(502, "provider_error", "the model reply was not valid JSON; try again or write the caption manually")
+        try:
+            data = json.loads(text[start:end + 1])
+        except json.JSONDecodeError:
+            raise error(502, "provider_error", "the model reply was not valid JSON; try again or write the caption manually")
+
+    title = str(data.get("title") or "").strip()[:100]
+    description = str(data.get("description") or "").strip()[:1000]
+    hashtags = []
+    for tag in (data.get("hashtags") or [])[:8]:
+        cleaned = _sanitize_hashtag(str(tag))
+        if cleaned and cleaned not in hashtags:
+            hashtags.append(cleaned)
+    if not title:
+        raise error(502, "provider_error", "the model reply had no usable title; try again or write the caption manually")
+    return {"title": title, "description": description, "hashtags": hashtags}
 
 
 @router.post("/chat/messages/{message_id}/execute", status_code=202)

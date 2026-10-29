@@ -224,6 +224,9 @@ def test_scheduled_future_and_past(client, fixture_clip, fake_n8n, monkeypatch):
 def test_scheduler_submits_due_jobs(client, fixture_clip, fake_n8n, monkeypatch):
     monkeypatch.setattr(config.settings, "n8n_webhook_url", fake_n8n["url"])
     monkeypatch.setattr(config.settings, "n8n_webhook_secret", "s3cret")
+    # The app's own background scheduler thread also polls for due jobs; stop
+    # it so this test exercises submit_due() deterministically.
+    scheduler.stop_scheduler()
     project_id, final_id = _approved_final(client, fixture_clip)
 
     almost_now = (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat()

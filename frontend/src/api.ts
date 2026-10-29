@@ -266,4 +266,8 @@ export const api = {
     request<PublishJob>(`/api/publish-jobs/${id}/retry`, { method: 'POST' }),
   cancelPublish: (id: string) =>
     request<PublishJob>(`/api/publish-jobs/${id}/cancel`, { method: 'POST' }),
+  generateCaption: (projectId: string) =>
+    request<{ title: string; description: string; hashtags: string[] }>(
+      `/api/projects/${projectId}/generate-caption`, { method: 'POST', body: JSON.stringify({}) },
+    ),
 }

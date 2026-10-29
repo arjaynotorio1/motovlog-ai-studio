@@ -13,6 +13,7 @@ export default function PublishPanel({ projectId, latestFinalId }: { projectId: 
   const [description, setDescription] = useState('')
   const [hashtags, setHashtags] = useState('')
   const [busy, setBusy] = useState(false)
+  const [generating, setGenerating] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
@@ -34,6 +35,23 @@ export default function PublishPanel({ projectId, latestFinalId }: { projectId: 
   function toManilaIso(local: string): string {
     // datetime-local is naive; interpret it as Asia/Manila (+08:00, no DST)
     return `${local}:00+08:00`
+  }
+
+  async function generateDraft() {
+    setGenerating(true)
+    setError('')
+    setNotice('')
+    try {
+      const draft = await api.generateCaption(projectId)
+      setTitle(draft.title)
+      setDescription(draft.description)
+      setHashtags(draft.hashtags.join(' '))
+      setNotice('AI draft loaded below - review and edit before publishing.')
+    } catch (e: any) {
+      setError(e.message)
+    } finally {
+      setGenerating(false)
+    }
   }
 
   async function submit(e: React.FormEvent) {
@@ -134,6 +152,17 @@ export default function PublishPanel({ projectId, latestFinalId }: { projectId: 
             title
             <input value={title} onChange={(e) => setTitle(e.target.value)} />
           </label>
+          <div className="row">
+            <button
+              type="button"
+              className="secondary"
+              disabled={generating || busy}
+              onClick={generateDraft}
+            >
+              {generating ? 'Thinking…' : 'Generate draft'}
+            </button>
+            <span className="muted small">AI fills the three fields below - your edits always win.</span>
+          </div>
           <label>
             description
             <input value={description} onChange={(e) => setDescription(e.target.value)} />
