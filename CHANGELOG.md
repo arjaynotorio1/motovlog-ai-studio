@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-10-29 — Instagram/Facebook publishing deferred (D24)
+
+**Decision**
+- After the feasibility study (official Meta docs verified), Instagram/Facebook auto-publishing is shelved: the no-Page API path requires temporary public video hosting (Meta pulls by URL; resumable binary upload is Facebook-Login-only), plus 60-day token maintenance. Website automation was rejected as a ToS violation with account-ban risk.
+- Instagram/Facebook uploads are manual from now on; YouTube remains the only automated publish target. Full revival path documented in `DECISIONS.md` D24 and `external_docs/SETUP_NOTES.md`.
+
 ## 2026-10-29 — AI caption drafting
 
 **Added**
