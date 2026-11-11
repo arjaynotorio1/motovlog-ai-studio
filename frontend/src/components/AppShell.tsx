@@ -8,39 +8,78 @@ interface HealthSnapshot {
   status: string
   active_jobs: number
   n8n_webhook_configured: boolean
-  db_ok: boolean
 }
 
-function IconProjects() {
-  return (
-    <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-      <rect x="2.5" y="3" width="6.5" height="7" rx="1.4" />
-      <rect x="11" y="3" width="6.5" height="4.5" rx="1.4" />
-      <rect x="11" y="9.5" width="6.5" height="7.5" rx="1.4" />
-      <rect x="2.5" y="12" width="6.5" height="5" rx="1.4" />
-    </svg>
-  )
+function Icon({ name, size = 18 }: { name: string; size?: number }) {
+  const p = {
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.6,
+    width: size,
+    height: size,
+    viewBox: '0 0 20 20',
+    'aria-hidden': true as const,
+  }
+  switch (name) {
+    case 'overview':
+      return (
+        <svg {...p}>
+          <rect x="2" y="2.5" width="7.5" height="7.5" rx="1.5" />
+          <rect x="10.5" y="2.5" width="7.5" height="4.5" rx="1.5" />
+          <rect x="10.5" y="8" width="7.5" height="9.5" rx="1.5" />
+          <rect x="2" y="11" width="7.5" height="6.5" rx="1.5" />
+        </svg>
+      )
+    case 'projects':
+      return (
+        <svg {...p}>
+          <rect x="2.5" y="3" width="6.5" height="7" rx="1.4" />
+          <rect x="11" y="3" width="6.5" height="4.5" rx="1.4" />
+          <rect x="11" y="9.5" width="6.5" height="7.5" rx="1.4" />
+          <rect x="2.5" y="12" width="6.5" height="5" rx="1.4" />
+        </svg>
+      )
+    case 'health':
+      return (
+        <svg {...p}>
+          <path d="M10 2v3M10 15v3M2 10h3M15 10h3" />
+          <path d="M5 7l2 2 3-4 2 3 3-3" strokeLinejoin="round" strokeLinecap="round" />
+          <path d="M5 13h3l2-3 2 3h3" strokeLinejoin="round" strokeLinecap="round" />
+        </svg>
+      )
+    case 'providers':
+      return (
+        <svg {...p}>
+          <circle cx="10" cy="10" r="2.4" />
+          <path d="M10 1.8v2.2M10 16v2.2M1.8 10H4M16 10h2.2M4.5 4.5l1.5 1.5M14 14l1.5 1.5M15.5 4.5L14 6M6 14l-1.5 1.5" />
+        </svg>
+      )
+    case 'settings':
+      return (
+        <svg {...p}>
+          <circle cx="10" cy="10" r="2.6" />
+          <path d="M10 1.8v2.4M10 15.8v2.4M1.8 10h2.4M15.8 10h2.4M4.2 4.2l1.7 1.7M14.1 14.1l1.7 1.7M15.8 4.2l-1.7 1.7M5.9 14.1l-1.7 1.7" />
+        </svg>
+      )
+    case 'external':
+      return (
+        <svg {...p} width={15} height={15}>
+          <path d="M8 4H4v12h12v-4" />
+          <path d="M11 4h5v5M16 4l-7 7" />
+        </svg>
+      )
+    case 'chevron':
+      return (
+        <svg {...p} strokeWidth={1.8}>
+          <path d="M12 4l-6 6 6 6" />
+        </svg>
+      )
+    default:
+      return null
+  }
 }
 
-function IconSettings() {
-  return (
-    <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-      <circle cx="10" cy="10" r="2.6" />
-      <path d="M10 1.8v2.4M10 15.8v2.4M1.8 10h2.4M15.8 10h2.4M4.2 4.2l1.7 1.7M14.1 14.1l1.7 1.7M15.8 4.2l-1.7 1.7M5.9 14.1l-1.7 1.7" />
-    </svg>
-  )
-}
-
-function IconExternal() {
-  return (
-    <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-      <path d="M8 4H4v12h12v-4" />
-      <path d="M11 4h5v5M16 4l-7 7" />
-    </svg>
-  )
-}
-
-function IconChevron({ collapsed }: { collapsed: boolean }) {
+export function Chevron({ collapsed }: { collapsed: boolean }) {
   return (
     <svg
       viewBox="0 0 20 20"
@@ -60,6 +99,8 @@ function IconChevron({ collapsed }: { collapsed: boolean }) {
 function sectionTitle(pathname: string): string {
   if (pathname.startsWith('/projects/')) return 'Project'
   if (pathname.startsWith('/settings')) return 'Settings'
+  if (pathname.startsWith('/health')) return 'System Health'
+  if (pathname.startsWith('/overview')) return 'Overview'
   return 'Projects'
 }
 
@@ -104,42 +145,53 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
 
   const healthy = health?.status === 'ok'
 
+  const navItem = (to: string, icon: string, label: string) => {
+    const active =
+      to === '/'
+        ? location.pathname === '/' || location.pathname.startsWith('/projects/')
+        : location.pathname.startsWith(to)
+    return (
+      <Link to={to} className={`sidebar-item ${active ? 'active' : ''}`} title={label}>
+        <Icon name={icon} />
+        <span className="sidebar-label">{label}</span>
+      </Link>
+    )
+  }
+
   return (
     <div className={`shell ${collapsed ? 'shell-collapsed' : ''}`}>
       <aside className="sidebar" aria-label="Main navigation">
-        <Link to="/" className="sidebar-brand" title="Motovlog AI Studio">
+        <Link to="/overview" className="sidebar-brand" title="Motovlog AI Studio">
           <span className="sidebar-brand-mark" aria-hidden="true">M</span>
           <span className="sidebar-label sidebar-brand-name">Motovlog AI Studio</span>
         </Link>
 
-        <nav className="sidebar-nav">
-          <Link to="/" className={`sidebar-item ${location.pathname === '/' ? 'active' : ''}`} title="Projects">
-            <IconProjects />
-            <span className="sidebar-label">Projects</span>
-          </Link>
-          <Link
-            to="/settings"
-            className={`sidebar-item ${location.pathname.startsWith('/settings') ? 'active' : ''}`}
-            title="Settings"
-          >
-            <IconSettings />
-            <span className="sidebar-label">Settings</span>
-          </Link>
+        <nav className="sidebar-nav" role="navigation">
+          <div className="sidebar-group-label">
+            <span className="sidebar-label">Workspace</span>
+          </div>
+          {navItem('/overview', 'overview', 'Overview')}
+          {navItem('/', 'projects', 'Projects')}
+          <div className="sidebar-group-label">
+            <span className="sidebar-label">System</span>
+          </div>
+          {navItem('/settings', 'providers', 'AI Providers')}
+          {navItem('/health', 'health', 'System Health')}
+          {navItem('/settings', 'settings', 'Settings')}
         </nav>
 
         <div className="sidebar-footer">
-          <a
-            href="http://127.0.0.1:5678"
-            target="_blank"
-            rel="noreferrer"
-            className="sidebar-item"
-            title="Open n8n editor"
-          >
-            <IconExternal />
+          <a href="http://127.0.0.1:5678" target="_blank" rel="noreferrer" className="sidebar-item" title="Open n8n editor">
+            <Icon name="external" />
             <span className="sidebar-label">n8n editor</span>
           </a>
-          <button className="sidebar-item sidebar-toggle" onClick={toggleCollapsed} aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
-            <IconChevron collapsed={collapsed} />
+          <button
+            className="sidebar-item sidebar-toggle"
+            onClick={toggleCollapsed}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            <Chevron collapsed={collapsed} />
             <span className="sidebar-label">Collapse</span>
           </button>
         </div>
@@ -161,9 +213,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   </span>
                 )}
                 {health.n8n_webhook_configured ? (
-                  <span className="badge badge-succeeded" title="Publishing is enabled for this session">publishing on</span>
+                  <span className="badge badge-succeeded" title="Publishing enabled for this session">publishing on</span>
                 ) : (
-                  <span className="badge" title="Publishing disabled (start with -EnablePublishing)">publishing off</span>
+                  <span className="badge" title="Publishing disabled">publishing off</span>
                 )}
               </>
             )}

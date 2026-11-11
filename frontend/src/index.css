@@ -2,19 +2,21 @@
   color-scheme: dark;
   font-family: 'Segoe UI', system-ui, sans-serif;
 
-  /* core palette (unchanged - all existing pages depend on these) */
-  --bg: #12141a;
-  --panel: #1a1d26;
-  --panel2: #222634;
-  --border: #2e3446;
+  /* core palette - dark/purple design target */
+  --bg: #0e0f14;
+  --panel: #16181f;
+  --panel2: #1e2130;
+  --border: #2a2e3f;
   --text: #e6e9f2;
   --muted: #8b93a7;
-  --accent: #4f8cff;
+  --accent: #8b5cf6;
+  --accent-dim: rgba(139, 92, 246, 0.15);
+  --accent-border: rgba(139, 92, 246, 0.35);
   --ok: #3fb96f;
   --warn: #e0a83a;
   --bad: #e05a5a;
 
-  /* design system tokens (Phase 1) */
+  /* design system tokens */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -30,7 +32,7 @@
   --font-lg: 16px;
   --font-xl: 22px;
   --shadow-1: 0 1px 3px rgba(0, 0, 0, 0.4);
-  --focus-ring: 0 0 0 2px rgba(79, 140, 255, 0.55);
+  --focus-ring: 0 0 0 2px rgba(139, 92, 246, 0.55);
 
   /* shell metrics */
   --sidebar-w: 232px;
@@ -93,7 +95,7 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, var(--accent), #7a5cff);
+  background: linear-gradient(135deg, #8b5cf6, #6d28d9);
   border-radius: var(--radius-md);
   font-weight: 700;
   font-size: var(--font-lg);
@@ -142,8 +144,8 @@ body {
 
 .sidebar-item.active {
   color: var(--text);
-  background: rgba(79, 140, 255, 0.12);
-  border-color: rgba(79, 140, 255, 0.35);
+  background: var(--accent-dim);
+  border-color: var(--accent-border);
 }
 
 .sidebar-item svg {
@@ -228,6 +230,127 @@ body {
   margin: 0 auto;
   padding: var(--space-5) var(--space-6) 64px;
 }
+
+/* ---------------------------------------------------------------------------
+   Overview dashboard + System Health (design spec targets 01/06)
+--------------------------------------------------------------------------- */
+
+.overview-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+}
+
+.btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  background: var(--accent);
+  color: #fff;
+  border: 0;
+  border-radius: var(--radius-md);
+  padding: 10px 16px;
+  font-size: var(--font-md);
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+.btn-primary:hover { filter: brightness(1.12); }
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+}
+
+.stat-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+}
+
+.stat-value {
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.stat-value.stat-warn { color: var(--warn); }
+
+.stat-label {
+  margin-top: 6px;
+  color: var(--text);
+  font-size: var(--font-md);
+}
+
+.stat-sub {
+  margin-top: 2px;
+  font-size: var(--font-xs);
+}
+
+.overview-columns {
+  display: grid;
+  grid-template-columns: 1.6fr 1fr;
+  gap: var(--space-4);
+}
+
+@media (max-width: 900px) {
+  .overview-columns { grid-template-columns: 1fr; }
+}
+
+.overview-main, .overview-side {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+}
+
+.recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.recent-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel2);
+  color: var(--text);
+  text-decoration: none;
+}
+.recent-item:hover { border-color: var(--accent); }
+
+.recent-name { font-weight: 600; font-size: var(--font-md); }
+.recent-meta { font-size: var(--font-xs); margin-top: 2px; }
+
+.health-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.health-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--panel2);
+  font-size: var(--font-md);
+}
+
+.health-row .dot { flex: 0 0 auto; }
+.health-warn { color: var(--warn); }
 
 h1 { font-size: 24px; margin: 8px 0; }
 h2 { font-size: 16px; margin: 0 0 10px; }

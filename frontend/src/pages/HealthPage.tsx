@@ -1,0 +1,113 @@
+import { useEffect, useState } from 'react'
+import { api } from '../api'
+
+interface HealthData {
+  status: string
+  version: string
+  suite_tools_path: string
+  projects_root: string
+  db_ok: boolean
+  n8n_webhook_configured: boolean
+  timezone: string
+  active_jobs: number
+  suite_tools_found: boolean
+  suite_projects_root_found: boolean
+  ffmpeg_found: boolean
+  ffprobe_found: boolean
+  publish_scheduled: number
+  publish_failed: number
+  publish_overdue: number
+}
+
+export default function HealthPage() {
+  const [health, setHealth] = useState<HealthData | null>(null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    const load = async () => {
+      try {
+        setHealth((await api.health()) as unknown as HealthData)
+      } catch (e: any) {
+        setError(e.message)
+      }
+    }
+    load()
+    const t = setInterval(load, 5000)
+    return () => clearInterval(t)
+  }, [])
+
+  if (error) return <p className="error">{error}</p>
+  if (!health) return <p className="muted">Loading…</p>
+
+  const checks: { label: string; ok: boolean; detail?: string }[] = [
+    { label: 'Backend', ok: health.status === 'ok', detail: `v${health.version}` },
+    { label: 'Database (SQLite)', ok: health.db_ok },
+    { label: 'Suite tools', ok: health.suite_tools_found, detail: health.suite_tools_path },
+    { label: 'Projects root', ok: health.suite_projects_root_found, detail: health.projects_root },
+    { label: 'FFmpeg', ok: health.ffmpeg_found },
+    { label: 'FFprobe', ok: health.ffprobe_found },
+    { label: 'n8n webhook', ok: health.n8n_webhook_configured, detail: health.n8n_webhook_configured ? 'configured' : 'not configured' },
+  ]
+
+  const publishStats = [
+    { label: 'Scheduled', value: health.publish_scheduled },
+    { label: 'Failed', value: health.publish_failed },
+    { label: 'Overdue', value: health.publish_overdue },
+    { label: 'Active renders', value: health.active_jobs },
+  ]
+
+  return (
+    <div>
+      <h1>System Health</h1>
+      <p className="muted">Live status of every platform component. Refreshes every 5 seconds.</p>
+
+      <div className="stat-grid">
+        {publishStats.map((s) => (
+          <div key={s.label} className="stat-card">
+            <div className={`stat-value ${s.value > 0 && (s.label === 'Failed' || s.label === 'Overdue') ? 'stat-warn' : ''}`}>
+              {s.value}
+            </div>
+            <div className="stat-label">{s.label}</div>
+          </div>
+        ))}
+      </div>
+
+      <section className="card" style={{ marginTop: 24 }}>
+        <h2>Component checks</h2>
+        <div className="health-list">
+          {checks.map((c) => (
+            <div key={c.label} className="health-row">
+              <span>{c.label}</span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {c.detail && <span className="muted" style={{ fontSize: 'var(--font-xs)' }}>{c.detail}</span>}
+                <span className={`dot ${c.ok ? 'dot-ok' : 'dot-bad'}`} />
+              </span>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="card" style={{ marginTop: 16 }}>
+        <h2>Environment</h2>
+        <div className="health-list">
+          <div className="health-row">
+            <span>Timezone</span>
+            <span className="muted">{health.timezone}</span>
+          </div>
+          <div className="health-row">
+            <span>Suite path</span>
+            <span className="muted mono" style={{ fontSize: 'var(--font-xs)' }}>{health.suite_tools_path}</span>
+          </div>
+          <div className="health-row">
+            <span>Projects root</span>
+            <span className="muted mono" style={{ fontSize: 'var(--font-xs)' }}>{health.projects_root}</span>
+          </div>
+          <div className="health-row">
+            <span>n8n editor</span>
+            <a href="http://127.0.0.1:5678" target="_blank" rel="noreferrer" className="muted">http://127.0.0.1:5678 ↗</a>
+          </div>
+        </div>
+      </section>
+    </div>
+  )
+}
