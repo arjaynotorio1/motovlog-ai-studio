@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-11-10 — Windows deployment hardening (approved review)
+
+**Changed (launcher/lifecycle files only; no production logic touched)**
+- Services start with hidden consoles (`Win32_ProcessStartup ShowWindow=0` via the `[wmiclass]` path; visible-console fallback if hidden start ever fails). No more desktop python.exe window that could kill the studio when closed.
+- Studio and n8n stdout/stderr fully captured to per-start logs (`uvicorn-<stamp>.log`, `n8n-<stamp>.log`) — hidden no longer means silent (first run already wrote 81 KB of server logs).
+- `stop-platform` kills n8n's whole tree (`taskkill /T`) — task-runner child no longer orphaned (0 orphans verified after stop).
+- Launcher prunes service logs beyond the newest ~20; per-job audit logs never match the prune patterns and are never deleted (verified live).
+- PID-based startup mutex with stale-holder takeover prevents duplicate launcher races (refusal verified live).
+
+**Verified**: full lifecycle suite **35/35** (cold start, idempotency, publishing flag, port conflict, active-render protection, graceful/repeated stop, restart recovery, data preservation); plus MainWindowHandle=0 on all services, WMI parentage (launcher safely closable), orphan-free shutdown, mutex and retention exercised live. Pre-change backups kept under `scripts/_backup/` (git-ignored).
+
 ## 2026-10-29 — Instagram/Facebook publishing deferred (D24)
 
 **Decision**

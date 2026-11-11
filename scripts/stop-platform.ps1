@@ -72,12 +72,17 @@ if ($studioPid) {
 $n8nPid = Get-ListenerPid -Port $N8nPort
 if ($n8nPid) {
     if (Test-PlatformOwned -ProcessId $n8nPid -Kind "n8n" -RepoRoot $repoRoot) {
-        Write-Host "[n8n]    stopping (pid $n8nPid)..."
-        Stop-Process -Id $n8nPid -Force -ErrorAction SilentlyContinue
-        if (Wait-ListenerGone -Port $N8nPort -TimeoutSec 10) {
-            Write-Host "[n8n]    stopped. (workflows and credentials persist in ~\.n8n)"
+        Write-Host "[n8n]    stopping (pid $n8nPid, including the task-runner child)..."
+        & taskkill /T /F /PID $n8nPid | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            if (Wait-ListenerGone -Port $N8nPort -TimeoutSec 10) {
+                Write-Host "[n8n]    stopped. (workflows and credentials persist in ~\.n8n)"
+            } else {
+                Write-Warning "[n8n]    process killed but port $N8nPort still held."
+                $incomplete = $true
+            }
         } else {
-            Write-Warning "[n8n]    did not exit cleanly."
+            Write-Warning "[n8n]    taskkill exited $LASTEXITCODE - check for leftovers."
             $incomplete = $true
         }
     } else {

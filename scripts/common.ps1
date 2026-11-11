@@ -182,12 +182,55 @@ function Start-Detached {
     # inherits NO pipe handles from the caller. This matters because services
     # that keep the caller's stdout alive (e.g. a cmd wrapper around n8n)
     # otherwise block anyone reading that pipe until they exit.
+    # ShowWindow=0 keeps that console HIDDEN - console apps would otherwise
+    # appear on the desktop, and closing such a window kills the service.
+    # Callers must redirect stdout/stderr to a log file themselves
+    # (cmd /c "... >> log 2>&1") so nothing is lost while hidden.
+    # NOTE: the startup object MUST go through the [wmiclass] COM path -
+    # Invoke-CimMethod rejects client-only Win32_ProcessStartup instances
+    # with "Type mismatch" (verified on PS 5.1).
     param([Parameter(Mandatory)] [string] $CommandLine)
-    $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $CommandLine }
-    if ($result.ReturnValue -ne 0) {
-        throw "detached start failed (Win32_Process.Create returned $($result.ReturnValue))"
+    $created = $false
+    try {
+        $startup = ([wmiclass]"Win32_ProcessStartup").CreateInstance()
+        $startup.ShowWindow = 0
+        $result = ([wmiclass]"Win32_Process").Create($CommandLine, $null, $startup)
+        if ($result.ReturnValue -eq 0) {
+            $created = $true
+            $pidResult = [int]$result.ProcessId
+        }
+    } catch {}
+    if (-not $created) {
+        # Fallback: start WITHOUT the hidden flag rather than not starting at
+        # all. A visible console is recoverable; a dead platform is not.
+        Write-Warning "hidden start failed - starting with a visible console instead."
+        $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $CommandLine }
+        if ($result.ReturnValue -ne 0) {
+            throw "detached start failed (Win32_Process.Create returned $($result.ReturnValue))"
+        }
+        $pidResult = [int]$result.ProcessId
     }
-    return [int]$result.ProcessId
+    return $pidResult
+}
+
+function Prune-ServiceLogs {
+    # Keeps only the newest $Keep files per SERVICE log pattern so per-start
+    # logs cannot grow unbounded. Patterns are deliberately narrow: per-job
+    # audit logs (32-hex names) and test logs never match and are never
+    # deleted by this function.
+    param(
+        [Parameter(Mandatory)] [string] $LogsDir,
+        [int] $Keep = 20
+    )
+    foreach ($pattern in @("uvicorn-*.log", "n8n-*.log")) {
+        try {
+            $files = @(Get-ChildItem $LogsDir -Filter $pattern -File -ErrorAction Stop |
+                Sort-Object LastWriteTime -Descending)
+            if ($files.Count -gt $Keep) {
+                $files | Select-Object -Skip $Keep | Remove-Item -Force -ErrorAction SilentlyContinue
+            }
+        } catch {}
+    }
 }
 
 function Get-Confirmation {

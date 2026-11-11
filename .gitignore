@@ -31,3 +31,6 @@ external_docs/
 *.mp3
 *.wav
 *.cube
+
+# launcher file backups (pre-change safety copies)
+scripts/_backup/
