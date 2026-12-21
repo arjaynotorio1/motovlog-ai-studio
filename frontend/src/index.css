@@ -972,3 +972,26 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--border); }
 .agent-box .chat-box form { display: flex; }
 .agent-box .chat-panel > form { margin-top: 2px; }
 .agent-box .chat-panel > form input { flex: 1 1 auto; min-width: 0; }
+
+/* ---------------------------------------------------------------------------
+   AI-VID Phase E: Settings + System Health
+--------------------------------------------------------------------------- */
+
+.settings-top { margin-bottom: var(--space-4); }
+
+.section-head { margin: var(--space-5) 0 var(--space-3); }
+.section-head h2 { margin: 0 0 2px; font-size: var(--font-lg); }
+.section-head .page-sub { font-size: var(--font-sm); }
+
+.provider-card { margin-bottom: var(--space-4); }
+.provider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-3);
+}
+.provider-head-main { display: flex; align-items: baseline; gap: var(--space-2); }
+.provider-name { font-size: var(--font-lg); font-weight: 700; }
+.provider-chips { display: flex; gap: 6px; flex-wrap: wrap; }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
+import type { Provider } from '../api'
 
 interface HealthData {
   status: string
@@ -21,19 +22,31 @@ interface HealthData {
 
 export default function HealthPage() {
   const [health, setHealth] = useState<HealthData | null>(null)
+  const [providers, setProviders] = useState<Provider[] | null>(null)
   const [error, setError] = useState('')
 
   useEffect(() => {
+    let stopped = false
     const load = async () => {
       try {
-        setHealth((await api.health()) as unknown as HealthData)
+        const h = (await api.health()) as unknown as HealthData
+        if (!stopped) setHealth(h)
+        try {
+          const p = await api.listProviders()
+          if (!stopped) setProviders(p.providers)
+        } catch {
+          if (!stopped) setProviders([])
+        }
       } catch (e: any) {
-        setError(e.message)
+        if (!stopped) setError(e.message)
       }
     }
     load()
     const t = setInterval(load, 5000)
-    return () => clearInterval(t)
+    return () => {
+      stopped = true
+      clearInterval(t)
+    }
   }, [])
 
   if (error) return <p className="error">{error}</p>
@@ -46,7 +59,11 @@ export default function HealthPage() {
     { label: 'Projects root', ok: health.suite_projects_root_found, detail: health.projects_root },
     { label: 'FFmpeg', ok: health.ffmpeg_found },
     { label: 'FFprobe', ok: health.ffprobe_found },
-    { label: 'n8n webhook', ok: health.n8n_webhook_configured, detail: health.n8n_webhook_configured ? 'configured' : 'not configured' },
+    {
+      label: 'n8n webhook',
+      ok: health.n8n_webhook_configured,
+      detail: health.n8n_webhook_configured ? 'configured' : 'not configured',
+    },
   ]
 
   const publishStats = [
@@ -56,15 +73,28 @@ export default function HealthPage() {
     { label: 'Active renders', value: health.active_jobs },
   ]
 
+  const activeProvider = providers?.find((p) => p.enabled && p.api_key_set) ?? null
+  const notInstrumented = (
+    <span className="chip" title="No telemetry endpoint exists in this build">Unavailable</span>
+  )
+
   return (
     <div>
-      <h1>System Health</h1>
-      <p className="muted">Live status of every platform component. Refreshes every 5 seconds.</p>
+      <div className="page-head">
+        <div>
+          <h1>System Health</h1>
+          <p className="page-sub muted">Live status of platform components. Refreshes every 5 seconds.</p>
+        </div>
+      </div>
 
       <div className="stat-grid">
         {publishStats.map((s) => (
           <div key={s.label} className="stat-card">
-            <div className={`stat-value ${s.value > 0 && (s.label === 'Failed' || s.label === 'Overdue') ? 'stat-warn' : ''}`}>
+            <div
+              className={`stat-value ${
+                s.value > 0 && (s.label === 'Failed' || s.label === 'Overdue') ? 'stat-warn' : ''
+              }`}
+            >
               {s.value}
             </div>
             <div className="stat-label">{s.label}</div>
@@ -72,42 +102,101 @@ export default function HealthPage() {
         ))}
       </div>
 
-      <section className="card" style={{ marginTop: 24 }}>
-        <h2>Component checks</h2>
-        <div className="health-list">
-          {checks.map((c) => (
-            <div key={c.label} className="health-row">
-              <span>{c.label}</span>
-              <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                {c.detail && <span className="muted" style={{ fontSize: 'var(--font-xs)' }}>{c.detail}</span>}
-                <span className={`dot ${c.ok ? 'dot-ok' : 'dot-bad'}`} />
-              </span>
-            </div>
-          ))}
-        </div>
-      </section>
+      <div className="ws-two">
+        <section className="panel">
+          <div className="panel-head">
+            <span className="panel-title">Component checks</span>
+          </div>
+          <div className="health-list">
+            {checks.map((c) => (
+              <div key={c.label} className="health-row">
+                <span>{c.label}</span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {c.detail && (
+                    <span className="muted" style={{ fontSize: 'var(--font-xs)' }}>
+                      {c.detail}
+                    </span>
+                  )}
+                  <span className={`dot ${c.ok ? 'dot-ok' : 'dot-bad'}`} />
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
 
-      <section className="card" style={{ marginTop: 16 }}>
-        <h2>Environment</h2>
-        <div className="health-list">
-          <div className="health-row">
-            <span>Timezone</span>
-            <span className="muted">{health.timezone}</span>
-          </div>
-          <div className="health-row">
-            <span>Suite path</span>
-            <span className="muted mono" style={{ fontSize: 'var(--font-xs)' }}>{health.suite_tools_path}</span>
-          </div>
-          <div className="health-row">
-            <span>Projects root</span>
-            <span className="muted mono" style={{ fontSize: 'var(--font-xs)' }}>{health.projects_root}</span>
-          </div>
-          <div className="health-row">
-            <span>n8n editor</span>
-            <a href="http://127.0.0.1:5678" target="_blank" rel="noreferrer" className="muted">http://127.0.0.1:5678 ↗</a>
-          </div>
+        <div className="ws-col">
+          <section className="panel">
+            <div className="panel-head">
+              <span className="panel-title">Environment</span>
+            </div>
+            <div className="health-list">
+              <div className="health-row">
+                <span>Timezone</span>
+                <span className="muted">{health.timezone}</span>
+              </div>
+              <div className="health-row">
+                <span>Suite path</span>
+                <span className="muted mono" style={{ fontSize: 'var(--font-xs)' }}>
+                  {health.suite_tools_path}
+                </span>
+              </div>
+              <div className="health-row">
+                <span>Projects root</span>
+                <span className="muted mono" style={{ fontSize: 'var(--font-xs)' }}>
+                  {health.projects_root}
+                </span>
+              </div>
+              <div className="health-row">
+                <span>n8n editor</span>
+                <a href="http://127.0.0.1:5678" target="_blank" rel="noreferrer" className="muted">
+                  http://127.0.0.1:5678 ↗
+                </a>
+              </div>
+            </div>
+          </section>
+
+          <section className="panel">
+            <div className="panel-head">
+              <span className="panel-title">AI runtime</span>
+            </div>
+            <div className="health-list">
+              <div className="health-row">
+                <span>Provider</span>
+                <span className="muted">
+                  {providers === null
+                    ? 'checking…'
+                    : activeProvider
+                      ? `${activeProvider.display} · ${activeProvider.model}`
+                      : 'not configured'}
+                </span>
+              </div>
+              <div className="health-row">
+                <span>n8n publishing</span>
+                <span className={`badge ${health.n8n_webhook_configured ? 'badge-succeeded' : ''}`}>
+                  {health.n8n_webhook_configured ? 'enabled for this session' : 'off (opt-in)'}
+                </span>
+              </div>
+            </div>
+          </section>
+
+          <section className="panel">
+            <div className="panel-head">
+              <span className="panel-title">Resource monitor</span>
+            </div>
+            <div className="health-list">
+              {['GPU utilization', 'CPU utilization', 'RAM usage', 'VRAM usage'].map((label) => (
+                <div key={label} className="health-row">
+                  <span>{label}</span>
+                  {notInstrumented}
+                </div>
+              ))}
+            </div>
+            <p className="muted small" style={{ marginTop: 8 }}>
+              No resource telemetry endpoint exists in this build — values are not estimated or hard-coded.
+            </p>
+          </section>
         </div>
-      </section>
+      </div>
     </div>
   )
 }
