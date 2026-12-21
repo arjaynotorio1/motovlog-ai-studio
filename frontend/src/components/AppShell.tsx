@@ -100,8 +100,16 @@ function sectionTitle(pathname: string): string {
   if (pathname.startsWith('/projects/')) return 'Project'
   if (pathname.startsWith('/settings')) return 'Settings'
   if (pathname.startsWith('/health')) return 'System Health'
-  if (pathname.startsWith('/overview')) return 'Overview'
+  if (pathname.startsWith('/overview')) return 'Dashboard'
   return 'Projects'
+}
+
+function BrandMark() {
+  return (
+    <svg viewBox="0 0 32 32" width="28" height="28" fill="currentColor" aria-hidden="true">
+      <path d="M12.4 6h7.4l-3.1 8.1h5.1L10.2 27l2.8-8.4H7.6L12.4 6Z" />
+    </svg>
+  )
 }
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
@@ -161,21 +169,23 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className={`shell ${collapsed ? 'shell-collapsed' : ''}`}>
       <aside className="sidebar" aria-label="Main navigation">
-        <Link to="/overview" className="sidebar-brand" title="Motovlog AI Studio">
-          <span className="sidebar-brand-mark" aria-hidden="true">M</span>
-          <span className="sidebar-label sidebar-brand-name">Motovlog AI Studio</span>
+        <Link to="/overview" className="sidebar-brand" title="AI-VID Production Suite">
+          <span className="sidebar-brand-mark" aria-hidden="true"><BrandMark /></span>
+          <span className="sidebar-label sidebar-brand-text">
+            <span className="sidebar-brand-name">AI-VID</span>
+            <span className="sidebar-brand-sub">PRODUCTION SUITE</span>
+          </span>
         </Link>
 
         <nav className="sidebar-nav" role="navigation">
           <div className="sidebar-group-label">
-            <span className="sidebar-label">Workspace</span>
+            <span className="sidebar-label">Main</span>
           </div>
-          {navItem('/overview', 'overview', 'Overview')}
+          {navItem('/overview', 'overview', 'Dashboard')}
           {navItem('/', 'projects', 'Projects')}
           <div className="sidebar-group-label">
             <span className="sidebar-label">System</span>
           </div>
-          {navItem('/settings', 'providers', 'AI Providers')}
           {navItem('/health', 'health', 'System Health')}
           {navItem('/settings', 'settings', 'Settings')}
         </nav>

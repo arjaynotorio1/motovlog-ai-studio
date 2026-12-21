@@ -510,3 +510,150 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--border); }
 .chat-actions { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
 .chat-warnings { margin: 6px 0 0; padding-left: 16px; color: var(--warn); font-size: 11px; }
 .chat-box form { display: flex; }
+
+/* ---------------------------------------------------------------------------
+   AI-VID Phase B: brand, Projects page, shared page primitives
+--------------------------------------------------------------------------- */
+
+.sidebar-brand-mark {
+  background: none;
+  color: #fff;
+  border-radius: 0;
+  padding: 0;
+}
+
+.sidebar-brand-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1.1;
+}
+
+.sidebar-brand-name {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+  color: #fff;
+}
+
+.sidebar-brand-sub {
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 1.6px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.sidebar-group-label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: var(--space-3) var(--space-3) var(--space-1);
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin: 4px 0 var(--space-5);
+}
+
+.page-head h1 { margin: 0 0 4px; font-size: var(--font-xl); font-weight: 700; }
+.page-sub { margin: 0; font-size: var(--font-md); }
+
+.form-panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+.form-panel h2 { margin-top: 0; }
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+.filter-bar .search-input { flex: 1 1 240px; max-width: 360px; min-width: 180px; }
+.filter-count { margin-left: auto; }
+
+.seg {
+  display: inline-flex;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 2px;
+  gap: 2px;
+}
+.seg-btn {
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 5px 10px;
+  font-size: var(--font-sm);
+  color: var(--muted);
+  cursor: pointer;
+}
+.seg-btn:hover { color: var(--text); }
+.seg-btn.active { background: var(--accent-dim); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent-border); }
+
+.project-grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+
+.project-card2 {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+  color: var(--text);
+  text-decoration: none;
+  transition: border-color 0.12s ease;
+}
+.project-card2:hover { border-color: var(--accent); }
+.project-card2:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+.project-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.project-card-name { font-weight: 600; font-size: var(--font-lg); line-height: 1.25; }
+.project-card-meta { font-size: var(--font-sm); }
+.project-card-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-2);
+}
+.project-card-foot .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }
+
+.panel-table {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-2) var(--space-4) var(--space-3);
+  overflow-x: auto;
+}
+.panel-table table { margin-top: 4px; }
+.inline-link { color: var(--text); text-decoration: none; font-weight: 600; }
+.inline-link:hover { color: var(--accent); }
+
+.empty-state {
+  background: var(--panel);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-6) var(--space-5);
+  text-align: center;
+}
+.empty-state p { margin: 4px 0; }
