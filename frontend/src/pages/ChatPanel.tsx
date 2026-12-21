@@ -124,7 +124,7 @@ export default function ChatPanel({ projectId, onJobCreated }: { projectId: stri
       {error && <p className="error">{error}</p>}
       <form className="row" onSubmit={send}>
         <input
-          placeholder="Describe what you want…"
+          placeholder="Ask the Director…"
           value={input}
           onChange={(e) => setInput(e.target.value)}
         />

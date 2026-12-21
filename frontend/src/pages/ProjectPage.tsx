@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Approval, Artifact, Job, MediaAsset, Project } from '../api'
-import ChatPanel from './ChatPanel'
+import AgentBox from '../components/AgentBox'
 import PublishPanel from './PublishPanel'
 
 const STAGE_LABELS: Record<string, string> = {
@@ -13,6 +13,17 @@ const STAGE_LABELS: Record<string, string> = {
   validate_qc: 'Validate QC report',
 }
 
+const PLATFORM_LABELS: Record<string, string> = {
+  instagram_reels: 'Instagram Reels',
+  youtube_shorts: 'YouTube Shorts',
+  tiktok: 'TikTok',
+  youtube: 'YouTube',
+}
+
+function platformLabel(platform: string): string {
+  return PLATFORM_LABELS[platform] ?? platform
+}
+
 function fmtBytes(n: number | null | undefined): string {
   if (n == null) return '—'
   if (n > 1e9) return `${(n / 1e9).toFixed(2)} GB`
@@ -21,9 +32,46 @@ function fmtBytes(n: number | null | undefined): string {
   return `${n} B`
 }
 
+function fmtDate(iso: string | undefined | null): string {
+  if (!iso) return '—'
+  try {
+    return new Date(iso).toLocaleString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+  } catch {
+    return iso
+  }
+}
+
 function versionOf(path: string): string {
   const m = path.match(/\/(v\d+)\//i)
   return m ? m[1] : ''
+}
+
+type StepState = 'done' | 'active' | 'failed' | 'pending'
+interface PipeStep {
+  title: string
+  state: StepState
+  note: string
+}
+
+function stageStep(job: Job | undefined, stage: string, title: string): PipeStep {
+  if (!job) return { title, state: 'pending', note: 'Not started' }
+  const st = job.stages.find((s) => s.name === stage)
+  if (!st) {
+    if (job.status === 'failed') return { title, state: 'pending', note: 'Not reached' }
+    return { title, state: 'pending', note: job.status === 'queued' ? 'Queued' : 'Pending' }
+  }
+  if (st.status === 'succeeded') return { title, state: 'done', note: 'Completed' }
+  if (st.status === 'running') return { title, state: 'active', note: 'Running…' }
+  if (st.status === 'failed')
+    return { title, state: 'failed', note: (st.error_details ?? 'Failed').split('\n')[0].slice(0, 140) }
+  if (st.status === 'cancelled') return { title, state: 'pending', note: 'Cancelled' }
+  return { title, state: 'pending', note: 'Pending' }
 }
 
 export default function ProjectPage() {
@@ -56,6 +104,7 @@ export default function ProjectPage() {
 
   const [qcReport, setQcReport] = useState<Record<string, unknown> | null>(null)
   const [approveNotes, setApproveNotes] = useState('')
+  const [frame, setFrame] = useState<'16:9' | '9:16'>('9:16')
 
   const loadAll = useCallback(async () => {
     if (!id) return
@@ -121,6 +170,12 @@ export default function ProjectPage() {
     if (qcArt) api.qcReport(qcArt.id).then(setQcReport)
     else setQcReport(null)
   }, [artifacts])
+
+  function openLog(jobId: string) {
+    setFollowJobId(jobId)
+    logOffsetRef.current = 0
+    setLogText('')
+  }
 
   async function onFootagePicked(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
@@ -244,389 +299,600 @@ export default function ProjectPage() {
 
   if (!project) return <p className="muted">Loading…</p>
 
-  const latestFinal = [...artifacts]
-    .filter((a) => a.type === 'final_video')
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
+  const sortedArtifacts = [...artifacts].sort((a, b) => b.created_at.localeCompare(a.created_at))
+  const latestFinal = sortedArtifacts.find((a) => a.type === 'final_video')
+  const approvalFor = (artifactId: string) => approvals.find((ap) => ap.artifact_id === artifactId)
+  const latestApproval = latestFinal ? approvalFor(latestFinal.id) : undefined
   const busy = activeJob !== null
 
-  const approvalFor = (artifactId: string) =>
-    approvals.find((ap) => ap.artifact_id === artifactId)
+  const sortedJobs = [...jobs].sort((a, b) => b.created_at.localeCompare(a.created_at))
+  const latestFastJob = sortedJobs.find((j) => j.job_type === 'fast_reel')
+  const latestQcJob = sortedJobs.find((j) => j.job_type === 'qc_check')
+
+  const totalFootageBytes = assets.reduce((sum, a) => sum + (a.size_bytes || 0), 0)
+
+  const reviewStep: PipeStep = !latestFinal
+    ? { title: 'Review & approve', state: 'pending', note: 'No preview yet' }
+    : latestApproval?.decision === 'approved'
+      ? { title: 'Review & approve', state: 'done', note: 'Approved' }
+      : latestApproval?.decision === 'rejected'
+        ? { title: 'Review & approve', state: 'failed', note: 'Changes requested' }
+        : { title: 'Review & approve', state: 'pending', note: 'Waiting for your review' }
+
+  const qcStep: PipeStep =
+    latestQcJob && (latestQcJob.status === 'running' || latestQcJob.status === 'queued')
+      ? { title: 'Quality check', state: 'active', note: 'Measuring…' }
+      : latestQcJob && latestQcJob.status === 'failed'
+        ? { title: 'Quality check', state: 'failed', note: (latestQcJob.error ?? 'QC failed').slice(0, 140) }
+        : qcReport
+          ? {
+              title: 'Quality check',
+              state: 'done',
+              note: `${String(qcReport.status ?? 'measured')}${
+                qcReport.overall_score != null ? ` · score ${String(qcReport.overall_score)}/100` : ''
+              }`,
+            }
+          : { title: 'Quality check', state: 'pending', note: 'Not run yet' }
+
+  const pipeline: PipeStep[] = [
+    stageStep(latestFastJob, 'probe', 'Analyze footage'),
+    stageStep(latestFastJob, 'fast_run', 'Cut, grade & mix'),
+    stageStep(latestFastJob, 'validate', 'Validate output'),
+    qcStep,
+    reviewStep,
+  ]
+
+  const stepGlyph: Record<StepState, string> = { done: '✓', active: '●', failed: '✕', pending: '○' }
 
   return (
-    <div>
-      <p>
-        <Link to="/">← Projects</Link>
-      </p>
-      <h1>{project.name}</h1>
-      <p className="muted mono">{project.root_path}</p>
-      {project.suite && !project.suite.error && (
-        <p className="muted">
-          suite stage: {project.suite.stage} · sources: {project.suite.source_media_count}
-        </p>
-      )}
+    <div className="workspace-page">
+      <div className="ws-header">
+        <div className="ws-header-main">
+          <Link to="/" className="ws-back">
+            ← Projects
+          </Link>
+          <div className="ws-title-row">
+            <h1 className="ws-title">{project.name}</h1>
+            <span className="chip chip-purple">{platformLabel(project.platform)}</span>
+            <span className="chip">{project.duration_s}s target</span>
+            {project.suite?.stage && <span className="chip">{project.suite.stage}</span>}
+          </div>
+          <p className="ws-sub mono">{project.root_path}</p>
+        </div>
+        <div className="ws-actions">
+          {latestFinal && latestApproval?.decision === 'approved' && (
+            <span className="chip chip-green">Approved</span>
+          )}
+          {latestFinal && latestApproval?.decision === 'rejected' && (
+            <span className="chip chip-red">Changes requested</span>
+          )}
+          {latestFinal && !latestApproval && (
+            <>
+              <button className="btn-danger-outline" onClick={() => decide(latestFinal.id, 'rejected')}>
+                Request changes
+              </button>
+              <button className="btn-success" onClick={() => decide(latestFinal.id, 'approved')}>
+                Approve
+              </button>
+            </>
+          )}
+        </div>
+      </div>
 
       {error && <p className="error">{error}</p>}
       {notice && <p className="notice">{notice}</p>}
 
-      <section className="card">
-        <h2>Footage</h2>
-        <div className="row">
-          <label className="file-pick">
-            <input
-              type="file"
-              accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mp4,.mov,.m4v,.mkv,.webm"
-              onChange={onFootagePicked}
-              disabled={uploadingFootage || busy}
-            />
-          </label>
-          <span className="muted small">
-            {uploadingFootage ? 'uploading clip — large files can take a while…' : '…or import by path below (file is copied into INPUT/, original untouched)'}
-          </span>
-        </div>
-        <form className="row" onSubmit={importMedia}>
-          <input
-            placeholder="E:\footage\ride01.mp4"
-            value={mediaPath}
-            onChange={(e) => setMediaPath(e.target.value)}
-          />
-          <button disabled={importing || busy}>{importing ? 'Importing…' : 'Import by path'}</button>
-        </form>
-        {assets.length === 0 ? (
-          <p className="muted">No footage imported yet.</p>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>File</th>
-                <th>Size</th>
-                <th>Duration</th>
-                <th>Resolution</th>
-                <th>Audio</th>
-              </tr>
-            </thead>
-            <tbody>
-              {assets.map((a) => (
-                <tr key={a.id}>
-                  <td>{a.filename}</td>
-                  <td>{fmtBytes(a.size_bytes)}</td>
-                  <td>{a.probe ? `${Number(a.probe.duration).toFixed(1)}s` : '—'}</td>
-                  <td>{a.probe ? `${a.probe.width}×${a.probe.height}` : '—'}</td>
-                  <td>{a.has_audio === null ? '—' : a.has_audio ? 'yes' : 'NO'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </section>
+      <div className="workspace-grid">
+        {/* ------------------------------------------------------------ LEFT */}
+        <div className="ws-col">
+          <section className="panel">
+            <div className="panel-head">
+              <span className="panel-title">Project overview</span>
+            </div>
+            <div className="kv-list">
+              <div className="kv-row">
+                <span className="kv-key">Status</span>
+                <span className="kv-val">
+                  <span className={`badge badge-${project.status === 'ready' ? 'succeeded' : project.status === 'error' ? 'failed' : 'running'}`}>
+                    {project.status}
+                  </span>
+                </span>
+              </div>
+              {project.suite && !project.suite.error && (
+                <div className="kv-row">
+                  <span className="kv-key">Suite stage</span>
+                  <span className="kv-val">{project.suite.stage ?? '—'}</span>
+                </div>
+              )}
+              <div className="kv-row">
+                <span className="kv-key">Created</span>
+                <span className="kv-val">{fmtDate(project.created_at)}</span>
+              </div>
+              <div className="kv-row">
+                <span className="kv-key">Updated</span>
+                <span className="kv-val">{fmtDate(project.updated_at)}</span>
+              </div>
+              <div className="kv-row">
+                <span className="kv-key">Footage</span>
+                <span className="kv-val">
+                  {assets.length} clip{assets.length === 1 ? '' : 's'}
+                  {assets.length > 0 ? ` · ${fmtBytes(totalFootageBytes)}` : ''}
+                </span>
+              </div>
+              <div className="kv-row">
+                <span className="kv-key">Target</span>
+                <span className="kv-val">
+                  {platformLabel(project.platform)} · {project.duration_s}s
+                </span>
+              </div>
+              <div className="kv-row">
+                <span className="kv-key">Latest output</span>
+                <span className="kv-val">
+                  {latestFinal ? (
+                    <>
+                      {versionOf(latestFinal.path) || 'final'} ·{' '}
+                      <span className={`badge badge-${latestFinal.validation}`}>{latestFinal.validation}</span>
+                    </>
+                  ) : (
+                    <span className="muted">none yet</span>
+                  )}
+                </span>
+              </div>
+              <div className="kv-row">
+                <span className="kv-key">Folder</span>
+                <span className="kv-val mono small kv-path" title={project.root_path}>
+                  {project.root_path}
+                </span>
+              </div>
+            </div>
+          </section>
 
-      <section className="card">
-        <h2>New production job</h2>
-        <form className="row" onSubmit={launchJob}>
-          <label>
-            duration
-            <input
-              type="number"
-              min={5}
-              max={90}
-              value={duration}
-              onChange={(e) => setDuration(Number(e.target.value))}
-            />
-          </label>
-          <label>
-            pace
-            <select value={pace} onChange={(e) => setPace(e.target.value)}>
-              <option value="slow">slow</option>
-              <option value="medium">medium</option>
-              <option value="fast">fast</option>
-            </select>
-          </label>
-          <label>
-            music
-            <select value={musicMode} onChange={(e) => setMusicMode(e.target.value)}>
-              <option value="none">no music</option>
-              <option value="licensed">licensed (burn in)</option>
-              <option value="commercial">commercial (add in-app later)</option>
-            </select>
-          </label>
-          {musicMode !== 'none' && (
-            <>
-              <label>
-                music file
-                <input type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.flac,.ogg" onChange={onMusicPicked} disabled={uploadingMusic} />
-              </label>
-              <label>
-                or track path
+          <section className="panel">
+            <div className="panel-head">
+              <span className="panel-title">Footage library ({assets.length})</span>
+            </div>
+            <form className="row footage-import" onSubmit={importMedia}>
+              <input
+                placeholder="E:\footage\ride01.mp4"
+                aria-label="Import footage by path"
+                value={mediaPath}
+                onChange={(e) => setMediaPath(e.target.value)}
+              />
+              <button className="secondary" disabled={importing || busy}>
+                {importing ? 'Importing…' : 'Import by path'}
+              </button>
+            </form>
+            <div className="row footage-pick-row">
+              <label className="file-pick">
                 <input
-                  placeholder="E:\music\track.mp3"
-                  value={musicPath}
-                  onChange={(e) => {
-                    setMusicPath(e.target.value)
-                    setMusicFileName('')
-                  }}
+                  type="file"
+                  aria-label="Upload footage file"
+                  accept="video/mp4,video/quicktime,video/x-matroska,video/webm,.mp4,.mov,.m4v,.mkv,.webm"
+                  onChange={onFootagePicked}
+                  disabled={uploadingFootage || busy}
                 />
               </label>
-              {uploadingMusic && <span className="muted">uploading…</span>}
-              {!uploadingMusic && musicFileName && (
-                <span className="notice">using uploaded: {musicFileName}</span>
-              )}
-            </>
-          )}
-          <button disabled={launching || busy || assets.length === 0}>
-            {launching ? 'Launching…' : 'Run fast reel'}
-          </button>
-        </form>
-      </section>
-
-      <section className="card">
-        <h2>Job history</h2>
-        {jobs.length === 0 ? (
-          <p className="muted">No jobs yet.</p>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>Started</th>
-                <th>Type</th>
-                <th>Status</th>
-                <th>Stages</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {[...jobs]
-                .sort((a, b) => b.created_at.localeCompare(a.created_at))
-                .map((j) => (
-                  <tr key={j.id} className={activeJob?.id === j.id ? 'row-active' : ''}>
-                    <td className="small">
-                      {new Date(j.started_at ?? j.created_at).toLocaleTimeString()}
-                    </td>
-                    <td>{j.job_type}</td>
-                    <td>
-                      <span className={`badge badge-${j.status}`}>{j.status}</span>
-                      {j.status === 'failed' && (
-                        <div className="stage-error">{j.error?.slice(0, 300)}</div>
-                      )}
-                    </td>
-                    <td className="small">
-                      {j.stages.map((s) => (
-                        <span key={s.name} className={`stage-inline stage-${s.status}`}>
-                          {STAGE_LABELS[s.name] ?? s.name}
-                        </span>
-                      ))}
-                    </td>
-                    <td>
-                      {j.status === 'queued' || j.status === 'running' ? (
-                        <button className="secondary" onClick={cancel}>
-                          Cancel
-                        </button>
-                      ) : (
-                        <button className="secondary" onClick={() => retry(j.id)}>
-                          {j.status === 'succeeded' ? 'Run again' : 'Retry'}
-                        </button>
-                      )}
-                      <button
-                        className="secondary"
-                        onClick={() => {
-                          setFollowJobId(j.id)
-                          logOffsetRef.current = 0
-                          setLogText('')
-                        }}
-                      >
-                        Log
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
-        )}
-        {(activeJob || logText) && (
-          <div className="job-panel">
-            <div className="row">
-              <span className="muted mono">log: {followJobId?.slice(0, 8)}</span>
-              {activeJob && activeJob.cancel_requested && (
-                <span className="muted">cancelling…</span>
-              )}
+              <span className="muted small">
+                {uploadingFootage
+                  ? 'uploading clip — large files can take a while…'
+                  : 'uploads copy into INPUT/; originals untouched'}
+              </span>
             </div>
-            {activeJob && (
-              <div className="stages">
-                {(activeJob.stages.length
-                  ? activeJob.stages
-                  : (activeJob.job_type === 'qc_check'
-                      ? ['qc_measure', 'validate_qc']
-                      : ['probe', 'fast_run', 'validate']
-                    ).map((n) => ({
-                      name: n,
-                      status: 'pending',
-                      attempt: 1,
-                      started_at: null,
-                      finished_at: null,
-                      error_details: null,
-                    }))
-                ).map((s, i) => (
-                  <div key={i} className={`stage stage-${s.status}`}>
-                    <span className="stage-dot" />
-                    {STAGE_LABELS[s.name] ?? s.name}
-                    {s.status === 'failed' && s.error_details && (
-                      <pre className="stage-error">{s.error_details}</pre>
-                    )}
+            {assets.length === 0 ? (
+              <p className="muted small">No footage imported yet. Add a clip to enable production jobs.</p>
+            ) : (
+              <div className="clip-grid">
+                {assets.map((a) => (
+                  <div key={a.id} className="clip-tile" title={a.managed_path}>
+                    <div className="clip-thumb" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.5">
+                        <rect x="3" y="5" width="18" height="14" rx="2" />
+                        <path d="M3 9h18M8 5l-2 4M13 5l-2 4M18 5l-2 4" />
+                      </svg>
+                      <span className="clip-dur">
+                        {a.probe ? `${Number(a.probe.duration).toFixed(0)}s` : '—'}
+                      </span>
+                    </div>
+                    <div className="clip-name">{a.filename}</div>
+                    <div className="clip-meta">
+                      {a.probe ? `${a.probe.width}×${a.probe.height}` : 'no probe'} · {fmtBytes(a.size_bytes)}
+                    </div>
+                    {a.has_audio === false && <span className="badge badge-failed">no audio</span>}
                   </div>
                 ))}
               </div>
             )}
-            <pre ref={logBoxRef} className="log">
-              {logText || 'log appears here while the job runs…'}
-            </pre>
-          </div>
-        )}
-      </section>
+          </section>
+        </div>
 
-      <section className="card">
-        <h2>Artifacts &amp; review</h2>
-        {artifacts.length === 0 ? (
-          <p className="muted">No artifacts yet.</p>
-        ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>Type</th>
-                <th>Ver</th>
-                <th>Size</th>
-                <th>Validation</th>
-                <th>Review</th>
-              </tr>
-            </thead>
-            <tbody>
-              {[...artifacts]
-                .sort((a, b) => b.created_at.localeCompare(a.created_at))
-                .map((a) => {
-                  const ap = approvalFor(a.id)
-                  const video = a.type === 'final_video' || a.type === 'master_mix'
-                  return (
-                    <tr key={a.id}>
+        {/* ---------------------------------------------------------- CENTER */}
+        <div className="ws-col">
+          <section className="panel">
+            <div className="panel-head">
+              <span className="panel-title">Cinematic preview</span>
+              <span
+                className="seg"
+                role="group"
+                aria-label="Preview frame"
+                title="Preview frame only — the rendered file keeps its own aspect"
+              >
+                <button
+                  type="button"
+                  className={`seg-btn ${frame === '16:9' ? 'active' : ''}`}
+                  onClick={() => setFrame('16:9')}
+                >
+                  16:9
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${frame === '9:16' ? 'active' : ''}`}
+                  onClick={() => setFrame('9:16')}
+                >
+                  9:16
+                </button>
+              </span>
+            </div>
+            {latestFinal ? (
+              <>
+                <div className={`preview-frame ${frame === '16:9' ? 'frame-16x9' : 'frame-9x16'}`}>
+                  <video
+                    key={latestFinal.id}
+                    controls
+                    preload="metadata"
+                    src={`/api/artifacts/${latestFinal.id}/preview`}
+                  />
+                </div>
+                <div className="preview-controls-bar">
+                  <span className="preview-meta">
+                    latest final {versionOf(latestFinal.path) || ''} · {fmtBytes(latestFinal.size_bytes)} ·{' '}
+                    {fmtDate(latestFinal.created_at)} · validated {latestFinal.validation}
+                  </span>
+                  <button className="secondary" disabled={busy} onClick={() => runQc(latestFinal.id)}>
+                    Run QC check
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="preview-empty">
+                <p>No preview yet.</p>
+                <p className="muted small">Run a production job below to render the first cut; it appears here.</p>
+              </div>
+            )}
+          </section>
+
+          <div className="ws-two">
+            <section className="panel">
+              <div className="panel-head">
+                <span className="panel-title">Production pipeline</span>
+              </div>
+              <div className="pipeline-steps">
+                {pipeline.map((s) => (
+                  <div key={s.title} className={`pipe-step pipe-${s.state}`}>
+                    <span className="pipe-icon" aria-hidden="true">
+                      {stepGlyph[s.state]}
+                    </span>
+                    <div>
+                      <div className="pipe-title">{s.title}</div>
+                      <div className="pipe-note">{s.note}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="panel">
+              <div className="panel-head">
+                <span className="panel-title">Quality check (QC)</span>
+                {qcReport && (
+                  <span
+                    className={`badge badge-${qcReport.status === 'PASS' ? 'succeeded' : 'failed'}`}
+                  >
+                    {String(qcReport.status)}
+                  </span>
+                )}
+              </div>
+              {qcReport ? (
+                <>
+                  <div className="qc-score-line">
+                    <span className="qc-score-big">{String(qcReport.overall_score ?? '—')}</span>
+                    <span className="muted small"> / 100</span>
+                  </div>
+                  <div className="qc-subs muted small">
+                    editing {String(qcReport.editing_score ?? '—')} · visual{' '}
+                    {String(qcReport.visual_score ?? '—')} · audio {String(qcReport.audio_score ?? '—')}
+                  </div>
+                  {Array.isArray(qcReport.issues) && qcReport.issues.length > 0 && (
+                    <ul className="qc-issues">
+                      {(qcReport.issues as any[]).map((iss, i) => (
+                        <li key={i}>
+                          <b>[{String(iss.severity ?? 'info')}]</b> {String(iss.category ?? '')}:{' '}
+                          {String(iss.issue ?? iss.message ?? '')}
+                          {iss.route_to ? <i> → {String(iss.route_to)}</i> : null}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              ) : (
+                <p className="muted small">
+                  No measured QC report yet. Run a QC check on the latest final from the preview panel.
+                </p>
+              )}
+            </section>
+          </div>
+
+          <section className="panel">
+            <div className="panel-head">
+              <span className="panel-title">New production job</span>
+            </div>
+            <form className="row" onSubmit={launchJob}>
+              <label>
+                duration
+                <input
+                  type="number"
+                  min={5}
+                  max={90}
+                  value={duration}
+                  onChange={(e) => setDuration(Number(e.target.value))}
+                />
+              </label>
+              <label>
+                pace
+                <select value={pace} onChange={(e) => setPace(e.target.value)}>
+                  <option value="slow">slow</option>
+                  <option value="medium">medium</option>
+                  <option value="fast">fast</option>
+                </select>
+              </label>
+              <label>
+                music
+                <select value={musicMode} onChange={(e) => setMusicMode(e.target.value)}>
+                  <option value="none">no music</option>
+                  <option value="licensed">licensed (burn in)</option>
+                  <option value="commercial">commercial (add in-app later)</option>
+                </select>
+              </label>
+              {musicMode !== 'none' && (
+                <>
+                  <label>
+                    music file
+                    <input
+                      type="file"
+                      accept="audio/*,.mp3,.wav,.m4a,.aac,.flac,.ogg"
+                      onChange={onMusicPicked}
+                      disabled={uploadingMusic}
+                    />
+                  </label>
+                  <label>
+                    or track path
+                    <input
+                      placeholder="E:\music\track.mp3"
+                      value={musicPath}
+                      onChange={(e) => {
+                        setMusicPath(e.target.value)
+                        setMusicFileName('')
+                      }}
+                    />
+                  </label>
+                  {uploadingMusic && <span className="muted">uploading…</span>}
+                  {!uploadingMusic && musicFileName && (
+                    <span className="notice">using uploaded: {musicFileName}</span>
+                  )}
+                </>
+              )}
+              <button className="btn-primary" disabled={launching || busy || assets.length === 0}>
+                {launching ? 'Launching…' : 'Run fast reel'}
+              </button>
+            </form>
+            {assets.length === 0 && (
+              <p className="muted small">Import footage first — the job input is INPUT/.</p>
+            )}
+          </section>
+
+          <section className="panel">
+            <div className="panel-head">
+              <span className="panel-title">Job history</span>
+            </div>
+            {jobs.length === 0 ? (
+              <p className="muted small">No jobs yet.</p>
+            ) : (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Started</th>
+                    <th>Type</th>
+                    <th>Status</th>
+                    <th>Stages</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sortedJobs.map((j) => (
+                    <tr key={j.id} className={activeJob?.id === j.id ? 'row-active' : ''}>
+                      <td className="small">{new Date(j.started_at ?? j.created_at).toLocaleTimeString()}</td>
+                      <td>{j.job_type}</td>
                       <td>
-                        {a.type}
-                        {a.id === latestFinal?.id && <span className="muted"> (latest)</span>}
+                        <span className={`badge badge-${j.status}`}>{j.status}</span>
+                        {j.status === 'failed' && <div className="stage-error">{j.error?.slice(0, 300)}</div>}
                       </td>
-                      <td className="mono small">{versionOf(a.path)}</td>
-                      <td>{fmtBytes(a.size_bytes)}</td>
-                      <td>
-                        <span className={`badge badge-${a.validation}`}>{a.validation}</span>
+                      <td className="small">
+                        {j.stages.map((s) => (
+                          <span key={s.name} className={`stage-inline stage-${s.status}`}>
+                            {STAGE_LABELS[s.name] ?? s.name}
+                          </span>
+                        ))}
                       </td>
                       <td>
-                        {video && !ap && (
-                          <span className="row">
-                            <button className="secondary" onClick={() => decide(a.id, 'approved')}>
-                              Approve
-                            </button>
-                            <button className="secondary" onClick={() => decide(a.id, 'rejected')}>
-                              Reject
-                            </button>
-                          </span>
+                        {j.status === 'queued' || j.status === 'running' ? (
+                          <button className="secondary" onClick={cancel}>
+                            Cancel
+                          </button>
+                        ) : (
+                          <button className="secondary" onClick={() => retry(j.id)}>
+                            {j.status === 'succeeded' ? 'Run again' : 'Retry'}
+                          </button>
                         )}
-                        {ap && (
-                          <span className={`badge badge-${ap.decision}`}>
-                            {ap.decision}
-                            {ap.file_status !== 'intact' && ` · file ${ap.file_status}`}
-                          </span>
-                        )}
+                        <button className="secondary" onClick={() => openLog(j.id)}>
+                          Log
+                        </button>
                       </td>
                     </tr>
-                  )
-                })}
-            </tbody>
-          </table>
-        )}
-        <label className="notes-label">
-          review notes (attached to the next Approve/Reject)
-          <input
-            placeholder="e.g. look matches the reference, pacing holds"
-            value={approveNotes}
-            onChange={(e) => setApproveNotes(e.target.value)}
-          />
-        </label>
-
-        {latestFinal && (
-          <div>
-            <h3>Preview (latest final)</h3>
-            <video controls src={`/api/artifacts/${latestFinal.id}/preview`} className="preview" />
-            <p className="muted">
-              The fast path skipped QC by design. Run a measured QC check before approving:
-            </p>
-            <button className="secondary" disabled={busy} onClick={() => runQc(latestFinal.id)}>
-              Run QC check on latest final
-            </button>
-          </div>
-        )}
-
-        {qcReport && (
-          <div className="qc-panel">
-            <h3>Latest QC measurement</h3>
-            <p>
-              <span className={`badge badge-${qcReport.status === 'PASS' ? 'succeeded' : 'failed'}`}>
-                {String(qcReport.status)}
-              </span>{' '}
-              overall score: {String(qcReport.overall_score ?? '—')} · editing{' '}
-              {String(qcReport.editing_score ?? '—')} · visual {String(qcReport.visual_score ?? '—')} ·
-              audio {String(qcReport.audio_score ?? '—')}
-            </p>
-            {Array.isArray(qcReport.issues) && qcReport.issues.length > 0 && (
-              <ul className="qc-issues">
-                {(qcReport.issues as any[]).map((iss, i) => (
-                  <li key={i}>
-                    <b>[{String(iss.severity ?? 'info')}]</b> {String(iss.category ?? '')}:{' '}
-                    {String(iss.issue ?? iss.message ?? '')}
-                    {iss.route_to ? <i> → {String(iss.route_to)}</i> : null}
-                  </li>
-                ))}
-              </ul>
+                  ))}
+                </tbody>
+              </table>
             )}
-          </div>
-        )}
-      </section>
+            {(activeJob || logText) && (
+              <div className="job-panel">
+                <div className="row">
+                  <span className="muted mono">log: {followJobId?.slice(0, 8)}</span>
+                  {activeJob && activeJob.cancel_requested && <span className="muted">cancelling…</span>}
+                </div>
+                {activeJob && (
+                  <div className="stages">
+                    {(activeJob.stages.length
+                      ? activeJob.stages
+                      : (activeJob.job_type === 'qc_check'
+                          ? ['qc_measure', 'validate_qc']
+                          : ['probe', 'fast_run', 'validate']
+                        ).map((n) => ({
+                          name: n,
+                          status: 'pending',
+                          attempt: 1,
+                          started_at: null,
+                          finished_at: null,
+                          error_details: null,
+                        }))
+                    ).map((s, i) => (
+                      <div key={i} className={`stage stage-${s.status}`}>
+                        <span className="stage-dot" />
+                        {STAGE_LABELS[s.name] ?? s.name}
+                        {s.status === 'failed' && s.error_details && (
+                          <pre className="stage-error">{s.error_details}</pre>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <pre ref={logBoxRef} className="log">
+                  {logText || 'log appears here while the job runs…'}
+                </pre>
+              </div>
+            )}
+          </section>
 
-      {approvals.length > 0 && (
-        <section className="card">
-          <h2>Approval record</h2>
-          <table>
-            <thead>
-              <tr>
-                <th>When</th>
-                <th>Decision</th>
-                <th>File</th>
-                <th>Notes</th>
-              </tr>
-            </thead>
-            <tbody>
-              {approvals.map((ap) => (
-                <tr key={ap.id}>
-                  <td className="small">{new Date(ap.created_at).toLocaleString()}</td>
-                  <td>
-                    <span className={`badge badge-${ap.decision}`}>{ap.decision}</span>
-                    {ap.file_status !== 'intact' && (
-                      <span className="badge badge-cancelled"> file {ap.file_status}</span>
-                    )}
-                  </td>
-                  <td className="mono small">{ap.artifact_path}</td>
-                  <td className="small">{ap.notes}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-      )}
+          <section className="panel">
+            <div className="panel-head">
+              <span className="panel-title">Artifacts &amp; review</span>
+            </div>
+            {artifacts.length === 0 ? (
+              <p className="muted small">No artifacts yet.</p>
+            ) : (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Type</th>
+                    <th>Ver</th>
+                    <th>Size</th>
+                    <th>Validation</th>
+                    <th>Review</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sortedArtifacts.map((a) => {
+                    const ap = approvalFor(a.id)
+                    const video = a.type === 'final_video' || a.type === 'master_mix'
+                    return (
+                      <tr key={a.id}>
+                        <td>
+                          {a.type}
+                          {a.id === latestFinal?.id && <span className="muted"> (latest)</span>}
+                        </td>
+                        <td className="mono small">{versionOf(a.path)}</td>
+                        <td>{fmtBytes(a.size_bytes)}</td>
+                        <td>
+                          <span className={`badge badge-${a.validation}`}>{a.validation}</span>
+                        </td>
+                        <td>
+                          {video && !ap && (
+                            <span className="row">
+                              <button className="secondary" onClick={() => decide(a.id, 'approved')}>
+                                Approve
+                              </button>
+                              <button className="secondary" onClick={() => decide(a.id, 'rejected')}>
+                                Reject
+                              </button>
+                            </span>
+                          )}
+                          {ap && (
+                            <span className={`badge badge-${ap.decision}`}>
+                              {ap.decision}
+                              {ap.file_status !== 'intact' && ` · file ${ap.file_status}`}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            )}
+            <label className="notes-label">
+              review notes (attached to the next Approve / Reject / Request changes)
+              <input
+                placeholder="e.g. look matches the reference, pacing holds"
+                value={approveNotes}
+                onChange={(e) => setApproveNotes(e.target.value)}
+              />
+            </label>
+          </section>
 
-      <section className="card">
-        <h2>Assistant</h2>
-        {id && (
-          <ChatPanel
-            projectId={id}
-            onJobCreated={() => {
-              loadAll()
-            }}
+          {approvals.length > 0 && (
+            <section className="panel">
+              <div className="panel-head">
+                <span className="panel-title">Approval record</span>
+              </div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>When</th>
+                    <th>Decision</th>
+                    <th>File</th>
+                    <th>Notes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {approvals.map((ap) => (
+                    <tr key={ap.id}>
+                      <td className="small">{new Date(ap.created_at).toLocaleString()}</td>
+                      <td>
+                        <span className={`badge badge-${ap.decision}`}>{ap.decision}</span>
+                        {ap.file_status !== 'intact' && (
+                          <span className="badge badge-cancelled"> file {ap.file_status}</span>
+                        )}
+                      </td>
+                      <td className="mono small">{ap.artifact_path}</td>
+                      <td className="small">{ap.notes}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          )}
+        </div>
+
+        {/* ----------------------------------------------------- RIGHT (D) */}
+        <div className="ws-col agent-col">
+          <AgentBox
+            projectId={id ?? ''}
+            activeJob={activeJob}
+            latestJob={sortedJobs[0] ?? null}
+            latestFinal={latestFinal ?? null}
+            latestApproval={latestApproval}
+            onJobCreated={() => loadAll()}
+            onShowLog={openLog}
           />
-        )}
-      </section>
+        </div>
+      </div>
 
       <PublishPanel projectId={id ?? ''} latestFinalId={latestFinal?.id ?? null} />
     </div>
