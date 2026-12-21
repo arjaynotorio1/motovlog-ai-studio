@@ -159,7 +159,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         ? location.pathname === '/' || location.pathname.startsWith('/projects/')
         : location.pathname.startsWith(to)
     return (
-      <Link to={to} className={`sidebar-item ${active ? 'active' : ''}`} title={label}>
+      <Link
+        to={to}
+        className={`sidebar-item ${active ? 'active' : ''}`}
+        title={label}
+        aria-current={active ? 'page' : undefined}
+      >
         <Icon name={icon} />
         <span className="sidebar-label">{label}</span>
       </Link>

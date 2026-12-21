@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-22 — AI-VID Phase F: polish & regression
+
+**Changed (frontend only)**
+- Loading/error states: Projects page shows "Loading projects…" until the first fetch resolves and no longer shows the empty state when the request failed; the project workspace shows the error (with a back link) instead of an endless "Loading…" when a project cannot be loaded.
+- Accessibility: `aria-current="page"` on the active sidebar link, `aria-expanded` on "+ New project", `aria-label` on the preview video, `aria-live="polite"` on the chat transcript; consistent `:focus-visible` ring for links, buttons, inputs, selects and segmented controls; `prefers-reduced-motion` support.
+- Narrow desktop widths (≤1100px): reduced content padding and header spacing; verified 1920×1080, 1366×768 and 1180×800 (workspace collapses to two columns with the Agent Box below 1520px).
+
+**Verified**
+- `npm run build` → clean.
+- `pytest backend/tests` → **53 passed**.
+- `scripts/test-platform.ps1` lifecycle suite → **35 passed, 0 failed** (294 s) — cold start, repeated start, publishing flag + secret redaction, port conflict, active-render protection, graceful/repeated stop, restart recovery, data preservation.
+- Fresh 1920×1080 workspace screenshot saved (`external_docs/screenshots-ai-vid/workspace-final.png`, gitignored folder).
+
 ## 2026-12-22 — AI-VID Production Suite redesign (Phases B–E)
 
 **Rebrand + Phase B (Projects & navigation)**

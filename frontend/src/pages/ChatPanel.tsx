@@ -84,7 +84,7 @@ export default function ChatPanel({ projectId, onJobCreated }: { projectId: stri
 
   return (
     <div className="chat-panel">
-      <div className="chat-box" ref={boxRef}>
+      <div className="chat-box" ref={boxRef} aria-live="polite">
         {messages.length === 0 && (
           <p className="muted">
             Ask for a reel in plain words, e.g. “cut a 30s fast reel from this ride, the music is commercial”.

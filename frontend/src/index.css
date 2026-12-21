@@ -995,3 +995,38 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--border); }
 .provider-head-main { display: flex; align-items: baseline; gap: var(--space-2); }
 .provider-name { font-size: var(--font-lg); font-weight: 700; }
 .provider-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* ---------------------------------------------------------------------------
+   AI-VID Phase F: accessibility, focus visibility, reduced motion, narrow widths
+--------------------------------------------------------------------------- */
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+.seg-btn:focus-visible,
+.file-pick input:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: var(--radius-sm);
+}
+
+input[type='file']:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (max-width: 1100px) {
+  .shell-content { padding: var(--space-4) var(--space-4) 48px; }
+  .ws-header { gap: var(--space-2); }
+  .ws-actions { padding-top: 0; }
+}

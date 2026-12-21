@@ -142,7 +142,8 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 - [x] Phase E: Settings (Enabled/Key stored/Active/Reachable states, application + secret storage facts) and System Health (live checks; hardware telemetry shown as Unavailable)
 - [x] Z.ai provider notes corrected (Standard vs Coding endpoints)
 - [x] Verified: 53/53 backend tests, `test_m3.py` 11/11, frontend build clean, 1920×1080 screenshots in `external_docs/screenshots-ai-vid/`
-- [ ] Phase F follow-ups (optional): narrower-width polish, further accessibility pass, global aggregation views only if a backend list API is approved
+- [x] Phase F: polish & regression — loading/error states (projects + workspace), a11y (aria-current, aria-expanded, video label, aria-live chat, focus-visible rings, reduced motion), narrow-width checks at 1366×768 and 1180×800; `npm run build` clean, 53/53 pytest, 35/35 lifecycle suite
+- [ ] Optional follow-ups: client-side global views (Production Jobs / Review / Publishing Schedule), hardware telemetry endpoint, AI Studio page, real YouTube OAuth posting
 
 ## Standing chores
 

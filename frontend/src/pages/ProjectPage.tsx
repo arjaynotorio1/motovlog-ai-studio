@@ -297,7 +297,20 @@ export default function ProjectPage() {
     }
   }
 
-  if (!project) return <p className="muted">Loading…</p>
+  if (!project) {
+    return error ? (
+      <div>
+        <p>
+          <Link to="/" className="ws-back">
+            ← Projects
+          </Link>
+        </p>
+        <p className="error">{error}</p>
+      </div>
+    ) : (
+      <p className="muted">Loading project…</p>
+    )
+  }
 
   const sortedArtifacts = [...artifacts].sort((a, b) => b.created_at.localeCompare(a.created_at))
   const latestFinal = sortedArtifacts.find((a) => a.type === 'final_video')
@@ -539,6 +552,7 @@ export default function ProjectPage() {
                     key={latestFinal.id}
                     controls
                     preload="metadata"
+                    aria-label={`Preview of latest final render ${versionOf(latestFinal.path)}`}
                     src={`/api/artifacts/${latestFinal.id}/preview`}
                   />
                 </div>

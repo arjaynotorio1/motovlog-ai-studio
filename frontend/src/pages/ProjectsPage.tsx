@@ -40,6 +40,7 @@ type ViewMode = 'grid' | 'list'
 
 export default function ProjectsPage() {
   const [projects, setProjects] = useState<Project[]>([])
+  const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [showCreate, setShowCreate] = useState(false)
@@ -59,6 +60,8 @@ export default function ProjectsPage() {
       setError('')
     } catch (e: any) {
       setError(e.message)
+    } finally {
+      setLoaded(true)
     }
   }
 
@@ -113,7 +116,7 @@ export default function ProjectsPage() {
           <h1>Projects</h1>
           <p className="page-sub muted">All productions in your workspace.</p>
         </div>
-        <button className="btn-primary" onClick={() => setShowCreate((v) => !v)}>
+        <button className="btn-primary" aria-expanded={showCreate} onClick={() => setShowCreate((v) => !v)}>
           {showCreate ? 'Close' : '+ New project'}
         </button>
       </div>
@@ -206,7 +209,11 @@ export default function ProjectsPage() {
         </div>
       )}
 
-      {projects.length === 0 ? (
+      {!loaded ? (
+        <div className="empty-state">
+          <p className="muted">Loading projects…</p>
+        </div>
+      ) : error && projects.length === 0 ? null : projects.length === 0 ? (
         <div className="empty-state">
           <p>No projects yet.</p>
           <p className="muted">Create your first production to start importing footage.</p>
