@@ -134,8 +134,18 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 - [x] Live verification: dry run ✓ · end-to-end publish → `published ext=stub-youtube_shorts` ✓ · duplicate 409 ✓ · retry refusal on non-failed ✓ · backend 50/50 ✓
 - [ ] **User actions for real posting:** add Instagram/YouTube OAuth credentials in n8n, replace the STUB branches, authorize the first real post (then start with `-EnablePublishing`)
 
+## AI-VID Production Suite redesign (Phases B–E) ✅ COMPLETE (2026-12-22)
+
+- [x] Phase B: rebrand (AI-VID mark, title, favicon), sidebar deduplicated (MAIN: Dashboard/Projects; SYSTEM: System Health/Settings), Projects page restyle (search, real status filter, sort, grid/list, create panel)
+- [x] Phase C: cinematic Project Workspace (header chips + review controls, overview metadata, footage library tiles, preview with display-only 16:9/9:16 frame, pipeline from real stages, measured QC card, job form/history/log, artifacts & approvals preserved)
+- [x] Phase D: persistent Agent Box — real Director chat, provider configured state, current task + stages + log link, review-gate from real approvals; specialists shown as planned/unimplemented
+- [x] Phase E: Settings (Enabled/Key stored/Active/Reachable states, application + secret storage facts) and System Health (live checks; hardware telemetry shown as Unavailable)
+- [x] Z.ai provider notes corrected (Standard vs Coding endpoints)
+- [x] Verified: 53/53 backend tests, `test_m3.py` 11/11, frontend build clean, 1920×1080 screenshots in `external_docs/screenshots-ai-vid/`
+- [ ] Phase F follow-ups (optional): narrower-width polish, further accessibility pass, global aggregation views only if a backend list API is approved
+
 ## Standing chores
 
-- [x] `CHANGELOG.md` maintained per milestone (M0–M9)
+- [x] `CHANGELOG.md` maintained per milestone (M0–M9 + AI-VID redesign)
 - [ ] Session notes at the end of substantial sessions (`docs/session-notes/`) — optional, deferred
 - [x] Milestone status updated here and in `IMPLEMENTATION_PLAN.md` at each close

@@ -1,5 +1,32 @@
 # Changelog
 
+## 2026-12-22 — AI-VID Production Suite redesign (Phases B–E)
+
+**Rebrand + Phase B (Projects & navigation)**
+- Product identity is now **AI-VID Production Suite** (brand mark, sidebar, page title, favicon); old user-facing name removed.
+- Sidebar deduplicated: MAIN (Dashboard, Projects) and SYSTEM (System Health, Settings) only — no two entries pointing at the same page, no placeholder routes.
+- Projects page redesigned: "+ New project" panel, search, status filter (real `project.status` values), sort (recently updated / name), grid/list toggle, empty states.
+
+**Phase C (cinematic Project Workspace)**
+- `ProjectPage` rebuilt into the workspace layout: project header with chips + Approve / Request changes review controls; Project overview metadata panel (real record fields); Footage library with clip tiles (real probe metadata, no fabricated thumbnails) and both import paths preserved; Cinematic preview with a display-only 16:9 / 9:16 frame toggle and "Run QC check"; Production pipeline derived from real job stages + QC report + approval state; measured QC card; New production job, Job history + live log, Artifacts & review, Approval record all preserved.
+- No fake timelines, renders, QC scores, or export actions — the timeline editor does not exist, so none was simulated.
+
+**Phase D (persistent Agent Box)**
+- Persistent right-side Agent Box on the workspace: "AI Director" chat (existing validated-action chat API), provider configuration state (`Configured`/`Not configured` from real provider records), current task from real jobs with stage pills and "View log", review-gate status from real approvals.
+- Specialist roles (Vision, Story, Audio, Color, Editor, QC) are shown as **planned/unimplemented** (dashed chips + explicit note) — not simulated as active agents. "Review mode" reflects the real approval gate.
+
+**Phase E (Settings & System Health)**
+- Settings redesigned: Application facts (real policy/state), Secret storage panel (real backend + active provider), provider cards with Enabled / Key stored / Active / Reachable(chip from real Test) states and all existing controls preserved.
+- System Health redesigned around live `/api/health` + providers: component checks, environment, AI runtime; Resource monitor rows show **Unavailable** (no telemetry endpoint exists — nothing hard-coded).
+- Z.ai provider notes corrected: both key types + matching endpoints documented (previous note claimed coding keys were invalid here, which contradicted the working coding-endpoint setup).
+
+**Verified**
+- `pytest backend/tests` → **53 passed** (API/contracts untouched); `test_m3.py` → 11 passed after the notes fix.
+- `npm run build` → clean (tsc + vite).
+- Live screenshots at 1920×1080 saved under `external_docs/screenshots-ai-vid/` (overview, projects, workspace, settings, health).
+
+**Remaining gaps (documented, not faked):** global jobs/publishing lists (no API — workspace stays per-project), timeline editor, specialist agent runs, hardware telemetry, real YouTube posting (stub workflow).
+
 ## 2026-11-10 — Windows deployment hardening (approved review)
 
 **Changed (launcher/lifecycle files only; no production logic touched)**

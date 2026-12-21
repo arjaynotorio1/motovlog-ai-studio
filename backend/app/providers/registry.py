@@ -26,11 +26,11 @@ PROVIDERS: dict[str, ProviderDef] = {
             default_model="glm-5.3-flash",
             key_url="https://z.ai/manage-apikey/apikey-list",
             notes=[
-                "Requires a Standard API key from the Z.AI Open Platform (pay-as-you-go billing).",
-                "A GLM Coding Plan key is NOT valid here: Z.ai documents the Coding Plan as "
-                "'strictly limited to use within officially supported tools' (OpenCode, Claude Code, "
-                "Cursor, ...), with separate, non-interchangeable keys and dedicated endpoints "
-                "(coding: https://api.z.ai/api/coding/paas/v4).",
+                "Z.ai has two key types with matching endpoints: Standard API keys use "
+                "https://api.z.ai/api/paas/v4 (pay-as-you-go), GLM Coding Plan keys use "
+                "https://api.z.ai/api/coding/paas/v4. A key only works on its own endpoint.",
+                "Z.ai documents the Coding Plan as strictly limited to supported coding tools; "
+                "for general/standalone use a Standard API key is the intended choice.",
                 "Verified against docs.z.ai on 2026-10-22.",
             ],
         ),
