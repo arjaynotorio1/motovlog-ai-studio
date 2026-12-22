@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-22 — Delete support: projects (optional folder removal) and media clips
+
+**Added**
+- `DELETE /api/projects/{id}?delete_files=true|false` — removes the project (DB rows cascade: media, jobs, stages, artifacts, approvals, chat, publish jobs/results; job logs removed). `409 job_active` while a job runs. With `delete_files=true` the project folder is removed only after confirming it is strictly inside the configured projects root (`409 unsafe_path` otherwise; `409 file_locked` leaves the project intact). Default `false` keeps files.
+- `DELETE /api/projects/{id}/media/{asset_id}` — removes one imported clip from `INPUT/` + its row + rescan (suite source manifest stays consistent); originals outside the project untouched; blocked while a job is active.
+- UI: `ConfirmDialog` modal; delete `×` on project cards + Delete in list view; delete-project button in the editor top bar; hover `×` on editor Media clip tiles; checkbox "Also delete the project folder on disk" (checked by default) with the exact folder path shown.
+
+**Verified**
+- `pytest backend/tests` → **63 passed** (9 new delete tests: both folder modes, cascade counts, active-job guard, unsafe-path refusal, 404s, media file+row removal, rescan check).
+- Live scratch run: delete-with-files removed folder; DB-only kept it; clip delete removed the INPUT copy and kept the source; real project folders untouched.
+- `npm run build` → clean; Projects screenshot shows the delete controls.
+
 ## 2026-12-22 — Fix: render failing on locked FINAL file; chat messages disappearing; Director context gaps
 
 **Symptoms reported:** every fast_reel render on `test02-22-12-2026` failed; sent chat messages vanished; the Director could not see the job errors or the uploaded music.

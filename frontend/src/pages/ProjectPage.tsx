@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Approval, Artifact, Job, MediaAsset, Project } from '../api'
+import ConfirmDialog from '../components/ConfirmDialog'
 import DirectorChat from '../components/DirectorChat'
 import TimelinePreview from '../components/TimelinePreview'
 
@@ -61,6 +62,7 @@ function versionOf(path: string): string {
 
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>()
+  const navigate = useNavigate()
   const [project, setProject] = useState<Project | null>(null)
   const [assets, setAssets] = useState<MediaAsset[]>([])
   const [jobs, setJobs] = useState<Job[]>([])
@@ -84,6 +86,13 @@ export default function ProjectPage() {
   const [uploadingFootage, setUploadingFootage] = useState(false)
   const [clipSearch, setClipSearch] = useState('')
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleteFiles, setDeleteFiles] = useState(true)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
+  const [clipToDelete, setClipToDelete] = useState<MediaAsset | null>(null)
+  const [clipDeleting, setClipDeleting] = useState(false)
+  const [clipDeleteError, setClipDeleteError] = useState('')
 
   const [duration, setDuration] = useState(45)
   const [pace, setPace] = useState('medium')
@@ -275,6 +284,38 @@ export default function ProjectPage() {
     }
   }
 
+  async function confirmDeleteProject() {
+    if (!project) return
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      await api.deleteProject(project.id, deleteFiles)
+      setDeleteOpen(false)
+      navigate('/')
+    } catch (e: any) {
+      setDeleteError(e.message)
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  async function confirmDeleteClip() {
+    if (!project || !clipToDelete) return
+    setClipDeleting(true)
+    setClipDeleteError('')
+    try {
+      await api.deleteMedia(project.id, clipToDelete.id)
+      if (selectedClipId === clipToDelete.id) setSelectedClipId(null)
+      setClipToDelete(null)
+      setNotice(`Removed ${clipToDelete.filename} from INPUT/`)
+      await loadAll()
+    } catch (e: any) {
+      setClipDeleteError(e.message)
+    } finally {
+      setClipDeleting(false)
+    }
+  }
+
   if (!project) {
     return error ? (
       <div className="page editor-fallback">
@@ -355,6 +396,21 @@ export default function ProjectPage() {
               9:16
             </button>
           </span>
+          <button
+            type="button"
+            className="editor-del-btn"
+            title="Delete project…"
+            aria-label="Delete project"
+            onClick={() => {
+              setDeleteError('')
+              setDeleteFiles(true)
+              setDeleteOpen(true)
+            }}
+          >
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <path d="M3.5 5.5h13M8 5.5V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M5 5.5l.7 10a1.5 1.5 0 0 0 1.5 1.4h5.6a1.5 1.5 0 0 0 1.5-1.4l.7-10" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
           <Link to={`/approvals?project=${project.id}`} className="btn-primary editor-export">
             Export
           </Link>
@@ -429,23 +485,37 @@ export default function ProjectPage() {
               ) : (
                 <div className="editor-clip-grid">
                   {filteredAssets.map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      className={`editor-clip ${selectedClipId === a.id ? 'selected' : ''}`}
-                      onClick={() => setSelectedClipId(a.id)}
-                      title={a.managed_path}
-                    >
-                      <span className="editor-clip-thumb" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5">
-                          <rect x="3" y="5" width="18" height="14" rx="2" />
-                          <path d="M3 9h18M8 5l-2 4M13 5l-2 4M18 5l-2 4" />
-                        </svg>
-                        <em>{a.probe ? `${Number(a.probe.duration).toFixed(0)}s` : '—'}</em>
-                      </span>
-                      <span className="editor-clip-name">{a.filename}</span>
-                      {a.has_audio === false && <span className="badge badge-failed">no audio</span>}
-                    </button>
+                    <div key={a.id} className="editor-clip-wrap">
+                      <button
+                        type="button"
+                        className={`editor-clip ${selectedClipId === a.id ? 'selected' : ''}`}
+                        onClick={() => setSelectedClipId(a.id)}
+                        title={a.managed_path}
+                      >
+                        <span className="editor-clip-thumb" aria-hidden="true">
+                          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5">
+                            <rect x="3" y="5" width="18" height="14" rx="2" />
+                            <path d="M3 9h18M8 5l-2 4M13 5l-2 4M18 5l-2 4" />
+                          </svg>
+                          <em>{a.probe ? `${Number(a.probe.duration).toFixed(0)}s` : '—'}</em>
+                        </span>
+                        <span className="editor-clip-name">{a.filename}</span>
+                        {a.has_audio === false && <span className="badge badge-failed">no audio</span>}
+                      </button>
+                      <button
+                        type="button"
+                        className="editor-clip-remove"
+                        aria-label={`Remove clip ${a.filename}`}
+                        title={busy ? 'Cancel the active job first' : `Remove ${a.filename} from INPUT/…`}
+                        disabled={busy}
+                        onClick={() => {
+                          setClipDeleteError('')
+                          setClipToDelete(a)
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
                   ))}
                 </div>
               )}
@@ -769,6 +839,66 @@ export default function ProjectPage() {
           onShowLog={openLog}
         />
       </div>
+
+      {deleteOpen && (
+        <ConfirmDialog
+          title={`Delete project “${project.name}”?`}
+          message={
+            <p className="small">
+              The project is removed from the library together with its jobs, artifacts, approvals, chat history and
+              publish requests.
+            </p>
+          }
+          confirmLabel="Delete project"
+          busy={deleting}
+          error={deleteError}
+          onConfirm={confirmDeleteProject}
+          onCancel={() => {
+            if (!deleting) {
+              setDeleteOpen(false)
+              setDeleteError('')
+            }
+          }}
+        >
+          <label className="check modal-check">
+            <input
+              type="checkbox"
+              checked={deleteFiles}
+              onChange={(e) => setDeleteFiles(e.target.checked)}
+              disabled={deleting}
+            />
+            <span>
+              Also delete the project folder on disk — <span className="mono small">{project.root_path}</span> (INPUT
+              copies, renders, music)
+            </span>
+          </label>
+          <p className="muted small modal-note">
+            Files outside the project folder (your originals) are never touched. Active jobs block deletion.
+          </p>
+        </ConfirmDialog>
+      )}
+
+      {clipToDelete && (
+        <ConfirmDialog
+          title={`Remove “${clipToDelete.filename}” from this project?`}
+          message={
+            <p className="small">
+              This deletes the project&apos;s copy in <span className="mono">INPUT/</span> and its probe metadata. The
+              original file elsewhere on your disk is untouched.
+            </p>
+          }
+          confirmLabel="Remove clip"
+          busy={clipDeleting}
+          error={clipDeleteError}
+          onConfirm={confirmDeleteClip}
+          onCancel={() => {
+            if (!clipDeleting) {
+              setClipToDelete(null)
+              setClipDeleteError('')
+            }
+          }}
+        />
+      )}
     </div>
   )
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
+import ConfirmDialog from '../components/ConfirmDialog'
 import VideoThumb from '../components/VideoThumb'
 import {
   deriveProductionState,
@@ -33,6 +34,10 @@ export default function ProjectsPage() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [showCreate, setShowCreate] = useState(params.get('new') === '1')
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string; root: string } | null>(null)
+  const [deleteFiles, setDeleteFiles] = useState(true)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const [name, setName] = useState('')
   const [platform, setPlatform] = useState('instagram_reels')
   const [duration, setDuration] = useState(45)
@@ -68,6 +73,27 @@ export default function ProjectsPage() {
       setError(e.message)
     } finally {
       setBusy(false)
+    }
+  }
+
+  function askDelete(p: { id: string; name: string; root_path: string }) {
+    setDeleteError('')
+    setDeleteFiles(true)
+    setPendingDelete({ id: p.id, name: p.name, root: p.root_path })
+  }
+
+  async function confirmDelete() {
+    if (!pendingDelete) return
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      await api.deleteProject(pendingDelete.id, deleteFiles)
+      setPendingDelete(null)
+      await refresh()
+    } catch (e: any) {
+      setDeleteError(e.message)
+    } finally {
+      setDeleting(false)
     }
   }
 
@@ -217,46 +243,57 @@ export default function ProjectsPage() {
             const state = deriveProductionState(b)
             const final = latestFinal(b.artifacts)
             return (
-              <Link key={b.project.id} to={`/projects/${b.project.id}`} className="project-card2">
-                <div className="pc-media">
-                  {final ? (
-                    <VideoThumb
-                      className="pc-thumb"
-                      src={`/api/artifacts/${final.id}/preview`}
-                    />
-                  ) : b.media.length > 0 ? (
-                    <div className="pc-collage" aria-hidden="true">
-                      {b.media.slice(0, 3).map((m) => (
-                        <span key={m.id} className="pc-collage-tile">
-                          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5">
-                            <rect x="3" y="5" width="18" height="14" rx="2" />
-                            <path d="M3 9h18M8 5l-2 4M13 5l-2 4M18 5l-2 4" />
-                          </svg>
-                          <em>{m.probe ? `${Number(m.probe.duration).toFixed(0)}s` : ''}</em>
-                          <b>{m.filename}</b>
-                        </span>
-                      ))}
+              <div key={b.project.id} className="project-card-wrap">
+                <Link to={`/projects/${b.project.id}`} className="project-card2">
+                  <div className="pc-media">
+                    {final ? (
+                      <VideoThumb
+                        className="pc-thumb"
+                        src={`/api/artifacts/${final.id}/preview`}
+                      />
+                    ) : b.media.length > 0 ? (
+                      <div className="pc-collage" aria-hidden="true">
+                        {b.media.slice(0, 3).map((m) => (
+                          <span key={m.id} className="pc-collage-tile">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                              <rect x="3" y="5" width="18" height="14" rx="2" />
+                              <path d="M3 9h18M8 5l-2 4M13 5l-2 4M18 5l-2 4" />
+                            </svg>
+                            <em>{m.probe ? `${Number(m.probe.duration).toFixed(0)}s` : ''}</em>
+                            <b>{m.filename}</b>
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="pc-media-empty">No footage yet</div>
+                    )}
+                  </div>
+                  <div className="pc-body">
+                    <div className="pc-title-row">
+                      <span className="project-card-name">{b.project.name}</span>
+                      <span className={`pc-dot tone-${state.tone}`} title={state.label} />
                     </div>
-                  ) : (
-                    <div className="pc-media-empty">No footage yet</div>
-                  )}
-                </div>
-                <div className="pc-body">
-                  <div className="pc-title-row">
-                    <span className="project-card-name">{b.project.name}</span>
-                    <span className={`pc-dot tone-${state.tone}`} title={state.label} />
+                    <div className="project-card-meta muted">
+                      {state.label} / {b.media.length} clip{b.media.length === 1 ? '' : 's'}
+                    </div>
+                    <div className="project-card-foot muted small">
+                      <span>Updated {fmtDate(b.project.updated_at)}</span>
+                      <span className="mono path" title={b.project.root_path}>
+                        {b.project.slug}
+                      </span>
+                    </div>
                   </div>
-                  <div className="project-card-meta muted">
-                    {state.label} / {b.media.length} clip{b.media.length === 1 ? '' : 's'}
-                  </div>
-                  <div className="project-card-foot muted small">
-                    <span>Updated {fmtDate(b.project.updated_at)}</span>
-                    <span className="mono path" title={b.project.root_path}>
-                      {b.project.slug}
-                    </span>
-                  </div>
-                </div>
-              </Link>
+                </Link>
+                <button
+                  type="button"
+                  className="card-del"
+                  aria-label={`Delete project ${b.project.name}`}
+                  title="Delete project…"
+                  onClick={() => askDelete(b.project)}
+                >
+                  ×
+                </button>
+              </div>
             )
           })}
         </div>
@@ -271,6 +308,7 @@ export default function ProjectsPage() {
                 <th>Status</th>
                 <th>Clips</th>
                 <th>Updated</th>
+                <th></th>
               </tr>
             </thead>
             <tbody>
@@ -293,12 +331,60 @@ export default function ProjectsPage() {
                     </td>
                     <td>{b.media.length}</td>
                     <td>{fmtDate(b.project.updated_at)}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="secondary btn-xs"
+                        onClick={() => askDelete(b.project)}
+                        aria-label={`Delete project ${b.project.name}`}
+                      >
+                        Delete
+                      </button>
+                    </td>
                   </tr>
                 )
               })}
             </tbody>
           </table>
         </div>
+      )}
+
+      {pendingDelete && (
+        <ConfirmDialog
+          title={`Delete project “${pendingDelete.name}”?`}
+          message={
+            <p className="small">
+              The project is removed from the library together with its jobs, artifacts, approvals, chat history and
+              publish requests.
+            </p>
+          }
+          confirmLabel="Delete project"
+          busy={deleting}
+          error={deleteError}
+          onConfirm={confirmDelete}
+          onCancel={() => {
+            if (!deleting) {
+              setPendingDelete(null)
+              setDeleteError('')
+            }
+          }}
+        >
+          <label className="check modal-check">
+            <input
+              type="checkbox"
+              checked={deleteFiles}
+              onChange={(e) => setDeleteFiles(e.target.checked)}
+              disabled={deleting}
+            />
+            <span>
+              Also delete the project folder on disk — <span className="mono small">{pendingDelete.root}</span> (INPUT
+              copies, renders, music)
+            </span>
+          </label>
+          <p className="muted small modal-note">
+            Files outside the project folder (your originals) are never touched. Active jobs block deletion.
+          </p>
+        </ConfirmDialog>
       )}
     </div>
   )

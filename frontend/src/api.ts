@@ -174,6 +174,11 @@ export const api = {
   createProject: (body: { name: string; platform: string; duration_s: number }) =>
     request<Project>('/api/projects', { method: 'POST', body: JSON.stringify(body) }),
   getProject: (id: string) => request<Project>(`/api/projects/${id}`),
+  deleteProject: (id: string, deleteFiles: boolean) =>
+    request<{ deleted_id: string; files_deleted: boolean }>(
+      `/api/projects/${id}?delete_files=${deleteFiles ? 'true' : 'false'}`,
+      { method: 'DELETE' },
+    ),
   importMedia: (projectId: string, sourcePath: string) =>
     request<MediaAsset>(`/api/projects/${projectId}/media`, {
       method: 'POST',
@@ -181,6 +186,10 @@ export const api = {
     }),
   listMedia: (projectId: string) =>
     request<{ assets: MediaAsset[] }>(`/api/projects/${projectId}/media`),
+  deleteMedia: (projectId: string, assetId: string) =>
+    request<{ deleted_id: string; filename: string }>(`/api/projects/${projectId}/media/${assetId}`, {
+      method: 'DELETE',
+    }),
   uploadMusic: async (projectId: string, file: File): Promise<{ filename: string; managed_path: string; size_bytes: number }> => {
     const form = new FormData()
     form.append('file', file)

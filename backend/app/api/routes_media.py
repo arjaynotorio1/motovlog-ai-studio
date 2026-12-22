@@ -10,9 +10,9 @@ from sqlalchemy.orm import Session
 from ..adapters import suite_tools
 from ..config import AUDIO_EXTS, VIDEO_EXTS, settings
 from ..db import get_db
-from ..models import MediaAsset, Project, new_id, utcnow_iso
+from ..models import Job, MediaAsset, Project, new_id, utcnow_iso
 from ..schemas import MediaAssetOut
-from .helpers import error
+from .helpers import error, is_inside
 from .routes_projects import get_project_or_404
 
 router = APIRouter(prefix="/api/projects/{project_id}/media", tags=["media"])
@@ -168,3 +168,37 @@ async def upload_music(project_id: str, file: UploadFile, db: Session = Depends(
         "size_bytes": len(data),
         "original_name": original_name,
     }
+
+
+@router.delete("/{asset_id}")
+def delete_media(project_id: str, asset_id: str, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    asset = db.get(MediaAsset, asset_id)
+    if asset is None or asset.project_id != project.id:
+        raise error(404, "not_found", f"media asset {asset_id} not found in this project")
+
+    active = db.scalars(
+        select(Job).where(Job.project_id == project.id, Job.status.in_(["queued", "running"])).limit(1)
+    ).first()
+    if active:
+        raise error(
+            409, "job_active",
+            f"project has an active job ({active.id}, {active.status}); cancel it before removing media",
+        )
+
+    filename = Path(asset.managed_path).name
+    path = Path(asset.managed_path).resolve()
+    input_dir = (Path(project.root_path) / "INPUT").resolve()
+    if is_inside(path, input_dir) and path.is_file():
+        try:
+            path.unlink()
+        except OSError as exc:
+            raise error(409, "file_locked", f"could not remove the clip file (it is in use): {exc}")
+
+    db.delete(asset)
+    db.commit()
+
+    rescan = suite_tools.project_state(project.root_path, "rescan")
+    if not rescan.ok:
+        raise error(500, "rescan_failed", f"project_state rescan exited {rescan.returncode}\n{rescan.output[-1500:]}")
+    return {"deleted_id": asset_id, "filename": filename}

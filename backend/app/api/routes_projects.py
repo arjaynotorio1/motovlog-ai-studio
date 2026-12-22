@@ -1,16 +1,18 @@
 import json
+import shutil
+import time
 from pathlib import Path
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..adapters import suite_tools
-from ..config import settings
+from ..config import LOGS_DIR, settings
 from ..db import get_db
-from ..models import Project
+from ..models import Job, Project
 from ..schemas import ProjectCreate, ProjectOut
-from .helpers import error, slugify, unique_slug
+from .helpers import error, is_inside, slugify, unique_slug
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -79,3 +81,57 @@ def get_project(project_id: str, db: Session = Depends(get_db)):
         suite = {"error": "PROJECT.json unreadable"}
     body["suite"] = suite
     return body
+
+
+@router.delete("/{project_id}")
+def delete_project(
+    project_id: str,
+    delete_files: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
+    project = get_project_or_404(project_id, db)
+    active = db.scalars(
+        select(Job).where(Job.project_id == project.id, Job.status.in_(["queued", "running"])).limit(1)
+    ).first()
+    if active:
+        raise error(
+            409, "job_active",
+            f"project has an active job ({active.id}, {active.status}); cancel it before deleting the project",
+        )
+
+    root = Path(project.root_path).resolve()
+    if delete_files:
+        allowed = settings.projects_root.resolve()
+        if root == allowed or not is_inside(root, allowed):
+            raise error(
+                409, "unsafe_path",
+                "refusing to delete files: project folder is not strictly inside the configured projects root",
+            )
+        if root.exists():
+            last_exc: OSError | None = None
+            for _ in range(3):
+                try:
+                    shutil.rmtree(root)
+                    last_exc = None
+                    break
+                except OSError as exc:
+                    last_exc = exc
+                    time.sleep(0.4)
+            if last_exc is not None:
+                raise error(
+                    409, "file_locked",
+                    f"could not delete the project folder (a file is in use): {last_exc}",
+                )
+
+    job_ids = [j.id for j in db.scalars(select(Job).where(Job.project_id == project.id)).all()]
+    for job_id in job_ids:
+        log_file = LOGS_DIR / f"{job_id}.log"
+        try:
+            if log_file.is_file():
+                log_file.unlink()
+        except OSError:
+            pass
+
+    db.delete(project)
+    db.commit()
+    return {"deleted_id": project_id, "files_deleted": bool(delete_files)}

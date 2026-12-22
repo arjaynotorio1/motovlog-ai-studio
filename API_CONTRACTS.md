@@ -45,6 +45,9 @@ Base URL: `http://127.0.0.1:8000`. All bodies are JSON unless noted. All IDs are
 ### `GET /api/projects/{project_id}`
 → project object (as above, plus media/assets/job summary). `404` if unknown.
 
+### `DELETE /api/projects/{project_id}?delete_files=true|false`
+Deletes the project from the library — DB rows cascade (media, jobs, stage runs, artifacts, approvals, chat, publish jobs/results) and the project's job logs are removed. `409 job_active` while a job is queued/running. With `delete_files=true` the project folder (`project.root_path`) is also removed, but only after verifying it resolves strictly inside the configured projects root (`409 unsafe_path` otherwise); a locked folder returns `409 file_locked` and leaves the project intact. Default `delete_files=false` keeps the folder on disk. → `{ "deleted_id", "files_deleted" }`.
+
 ## Media
 
 ### `POST /api/projects/{project_id}/media`
@@ -62,6 +65,9 @@ Probe data comes from running `probe_media.py` after ingest. `415` on unsupporte
 
 ### `GET /api/projects/{project_id}/media`
 → `{ "assets": [MediaAsset…] }`
+
+### `DELETE /api/projects/{project_id}/media/{asset_id}`
+Removes one imported clip: deletes the copied file from the project's `INPUT/` (only when `managed_path` resolves inside that `INPUT/`), deletes the `MediaAsset` row, then runs `project_state.py rescan` so the suite source manifest stays consistent. Originals outside the project are untouched. `404` unknown asset / wrong project; `409 job_active` while a job is queued/running; `409 file_locked` if the file is in use. → `{ "deleted_id", "filename" }`.
 
 ### `POST /api/projects/{project_id}/media/music`
 Multipart (`file`) upload of an audio track (mp3/wav/m4a/aac/flac/ogg; ≤ 200 MB). Stored as a copy inside the project at `AUDIO/music/<safe-name>` (duplicates get `-N` suffixes; the original file is untouched). Returns `{ filename, managed_path, size_bytes, original_name }` — pass `managed_path` as `music_path` on a `fast_reel` job. `415` on unsupported types, `413` over the size cap.

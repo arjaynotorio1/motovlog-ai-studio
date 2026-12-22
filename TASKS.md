@@ -166,6 +166,12 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 - [x] Home restyle (real stats + recent projects), Media tabs + search, Projects `?new=1`, Settings tabs (General / AI Providers / System Health / Advanced)
 - [x] Verified: 54/54 backend tests, clean build, 1920×1080 CDP screenshots in `external_docs/screenshots-simplified/`
 
+## Delete support (projects + media) ✅ COMPLETE (2026-12-22)
+
+- [x] `DELETE /api/projects/{id}?delete_files` (active-job guard, projects-root containment, rmtree retries, log cleanup, cascade) + `DELETE /api/projects/{id}/media/{asset_id}` (INPUT-only unlink, row delete, rescan)
+- [x] Frontend: ConfirmDialog, card/list delete, editor top-bar delete, clip remove `×`, folder checkbox default on
+- [x] Verified: 63/63 backend tests (9 new), clean build, live scratch-project checks, real projects untouched
+
 ## Standing chores
 
 - [x] `CHANGELOG.md` maintained per milestone (M0–M9 + AI-VID redesign)
