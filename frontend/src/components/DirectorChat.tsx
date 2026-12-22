@@ -3,6 +3,8 @@ import { api } from '../api'
 import type { Approval, Artifact, Job, Provider } from '../api'
 import ChatPanel from '../pages/ChatPanel'
 
+const STORAGE_KEY = 'studio.agent.provider'
+
 const PLANNED_ROLES = [
   { name: 'Vision', note: 'Scene and frame analysis — planned, not implemented' },
   { name: 'Story', note: 'Narrative and shot selection — planned, not implemented' },
@@ -10,6 +12,13 @@ const PLANNED_ROLES = [
   { name: 'Color', note: 'Visual treatment / look consistency — planned, not implemented' },
   { name: 'Editor', note: 'Timeline and render operations — planned, not implemented' },
   { name: 'QC', note: 'Output validation and defects — planned, not implemented' },
+]
+
+const SUGGESTIONS = [
+  'Cut a 30-second fast reel from this ride, no music',
+  'Cut a 45-second reel, pace fast, licensed music',
+  'Cut a 20-second reel, pace medium, commercial music',
+  'Run a QC check on the latest final',
 ]
 
 const JOB_LABELS: Record<string, string> = {
@@ -24,8 +33,6 @@ const STAGE_LABELS: Record<string, string> = {
   qc_measure: 'measure',
   validate_qc: 'validate QC',
 }
-
-const STORAGE_KEY = 'studio.agent.provider'
 
 interface Props {
   projectId: string
@@ -53,8 +60,8 @@ function RoleIcon({ name }: { name: string }) {
     fill: 'none',
     stroke: 'currentColor',
     strokeWidth: 1.5,
-    width: 16,
-    height: 16,
+    width: 15,
+    height: 15,
     viewBox: '0 0 20 20',
     'aria-hidden': true as const,
   }
@@ -106,7 +113,7 @@ function RoleIcon({ name }: { name: string }) {
   }
 }
 
-export default function AgentBox({
+export default function DirectorChat({
   projectId,
   activeJob,
   latestJob,
@@ -116,6 +123,7 @@ export default function AgentBox({
   onShowLog,
 }: Props) {
   const [providers, setProviders] = useState<Provider[] | null>(null)
+  const [showDetails, setShowDetails] = useState(false)
   const [selectedId, setSelectedId] = useState<string>(() => {
     try {
       return window.localStorage.getItem(STORAGE_KEY) ?? ''
@@ -176,103 +184,110 @@ export default function AgentBox({
   }
 
   return (
-    <aside className="agent-box" aria-label="Agent Box">
-      <div className="agent-head">
-        <span className="agent-avatar" aria-hidden="true">
+    <aside className="director-chat" aria-label="AI Director chat">
+      <div className="dc-head">
+        <span className="dc-avatar" aria-hidden="true">
           <RobotIcon />
         </span>
-        <span className="agent-title">Agent Box</span>
-        <span
-          className="chip chip-purple agent-mode"
-          title="An artifact requires explicit approval before it can be published"
-        >
-          Review mode
+        <div className="dc-title-wrap">
+          <span className="dc-title">AI Director</span>
+          <span className="dc-sub muted">Your motovlog production assistant</span>
+        </div>
+        <span className={`dc-status ${selected ? 'ok' : 'warn'}`}>
+          <span className={`dot ${selected ? 'dot-ok' : ''}`} />
+          {selected ? 'Online' : 'Offline'}
         </span>
       </div>
 
-      <div className="agent-identity">
-        <div className="agent-id-row">
-          <span className="agent-name">AI Director</span>
-          <span className={`agent-state ${selected ? 'ok' : 'warn'}`}>
-            <span className={`dot ${selected ? 'dot-ok' : ''}`} />
-            {selected ? 'Configured' : 'Not configured'}
-          </span>
-        </div>
-        {usable.length > 0 && (
-          <label className="agent-provider-pick">
-            <span className="agent-label">Provider</span>
-            <select
-              aria-label="Provider for the Director chat"
-              value={selected?.id ?? ''}
-              onChange={(e) => pickProvider(e.target.value)}
-            >
-              {usable.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.display} · {p.model}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <div className="agent-id-sub muted small">
+      {usable.length > 0 ? (
+        <label className="dc-provider">
+          <span className="agent-label">Provider</span>
+          <select
+            aria-label="Provider for the Director chat"
+            value={selected?.id ?? ''}
+            onChange={(e) => pickProvider(e.target.value)}
+          >
+            {usable.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.display} · {p.model}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        <p className="muted small dc-offline">
           {providers === null
             ? 'Checking provider configuration…'
-            : selected
-              ? `${selected.display} · ${selected.model} — it proposes actions; you confirm each one.`
-              : 'No enabled provider with a stored key. Add one in Settings to enable the Director chat.'}
-        </div>
-      </div>
+            : 'No enabled provider with a stored key. Add one in Settings to enable the Director chat.'}
+        </p>
+      )}
 
-      <div className="agent-block">
-        <div className="agent-label">Planned specialists</div>
-        <div className="agent-roles">
-          {PLANNED_ROLES.map((r) => (
-            <span key={r.name} className="agent-role" title={r.note}>
-              <RoleIcon name={r.name} />
-              <em>{r.name}</em>
-            </span>
-          ))}
-        </div>
-        <div className="muted small agent-hint">
-          Specialist agents are not implemented yet — the Director chat below runs on your configured provider.
-        </div>
-      </div>
+      <button
+        type="button"
+        className="dc-details-toggle"
+        onClick={() => setShowDetails((v) => !v)}
+        aria-expanded={showDetails}
+      >
+        {showDetails ? 'Hide details' : 'Production details'}
+      </button>
 
-      <div className="agent-block">
-        <div className="agent-label">Current task</div>
-        {taskJob ? (
-          <div className="agent-task">
-            <div className="agent-task-row">
-              <span className={activeJob ? 'agent-task-name' : 'agent-task-name muted'}>
-                {JOB_LABELS[taskJob.job_type] ?? taskJob.job_type}
-              </span>
-              <span className={`badge badge-${taskJob.status}`}>{taskJob.status}</span>
-            </div>
-            <div className="agent-task-stages small">
-              {taskJob.stages.length === 0 && <span className="muted">stages not started</span>}
-              {taskJob.stages.map((s) => (
-                <span key={s.name} className={`stage-inline stage-${s.status}`}>
-                  {STAGE_LABELS[s.name] ?? s.name}
+      {showDetails && (
+        <div className="dc-details">
+          <div className="dc-detail-block">
+            <div className="agent-label">Current task</div>
+            {taskJob ? (
+              <>
+                <div className="agent-task-row">
+                  <span className="agent-task-name">{JOB_LABELS[taskJob.job_type] ?? taskJob.job_type}</span>
+                  <span className={`badge badge-${taskJob.status}`}>{taskJob.status}</span>
+                </div>
+                <div className="agent-task-stages small">
+                  {taskJob.stages.length === 0 && <span className="muted">stages not started</span>}
+                  {taskJob.stages.map((s) => (
+                    <span key={s.name} className={`stage-inline stage-${s.status}`}>
+                      {STAGE_LABELS[s.name] ?? s.name}
+                    </span>
+                  ))}
+                </div>
+                {taskJob.error && <div className="stage-error">{taskJob.error.slice(0, 200)}</div>}
+                <button className="secondary btn-xs" onClick={() => onShowLog(taskJob.id)}>
+                  View log
+                </button>
+              </>
+            ) : (
+              <div className="muted small">No jobs yet. Run a preview render to create real task activity.</div>
+            )}
+          </div>
+
+          <div className="dc-detail-block">
+            <div className="agent-label">Review gate</div>
+            <div className={`agent-gate gate-${gate.tone}`}>{gate.text}</div>
+          </div>
+
+          <div className="dc-detail-block">
+            <div className="agent-label">Planned specialists</div>
+            <div className="agent-roles">
+              {PLANNED_ROLES.map((r) => (
+                <span key={r.name} className="agent-role" title={r.note}>
+                  <RoleIcon name={r.name} />
+                  <em>{r.name}</em>
                 </span>
               ))}
             </div>
-            {taskJob.error && <div className="stage-error">{taskJob.error.slice(0, 200)}</div>}
-            <button className="secondary btn-xs" onClick={() => onShowLog(taskJob.id)}>
-              View log
-            </button>
+            <div className="muted small agent-hint">
+              Not implemented yet — the Director chat above runs on your configured provider.
+            </div>
           </div>
-        ) : (
-          <div className="muted small">No jobs yet. Run a production job to create real task activity.</div>
-        )}
-      </div>
+        </div>
+      )}
 
-      <div className="agent-block">
-        <div className="agent-label">Review gate</div>
-        <div className={`agent-gate gate-${gate.tone}`}>{gate.text}</div>
-      </div>
-
-      <div className="agent-chat">
-        <ChatPanel projectId={projectId} onJobCreated={onJobCreated} providerId={selected?.id ?? null} />
+      <div className="dc-chat">
+        <ChatPanel
+          projectId={projectId}
+          onJobCreated={onJobCreated}
+          providerId={selected?.id ?? null}
+          suggestions={SUGGESTIONS}
+        />
       </div>
     </aside>
   )

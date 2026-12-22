@@ -1,72 +1,83 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
-import type { Project } from '../api'
+import VideoThumb from '../components/VideoThumb'
+import { deriveProductionState, fmtDate, latestApproval, latestFinal, loadProjectBundles } from '../lib/aggregate'
+import type { ProjectBundle } from '../lib/aggregate'
 
-interface HealthData {
+interface HealthLite {
   status: string
   active_jobs: number
-  publish_scheduled: number
-  publish_failed: number
-  publish_overdue: number
   n8n_webhook_configured: boolean
-  suite_tools_found: boolean
-  ffmpeg_found: boolean
-  db_ok: boolean
-  timezone: string
 }
 
 export default function OverviewPage() {
-  const [projects, setProjects] = useState<Project[]>([])
-  const [health, setHealth] = useState<HealthData | null>(null)
+  const [bundles, setBundles] = useState<ProjectBundle[] | null>(null)
+  const [health, setHealth] = useState<HealthLite | null>(null)
   const [error, setError] = useState('')
 
-  useEffect(() => {
-    const load = async () => {
-      try {
-        const [p, h] = await Promise.all([
-          api.listProjects(),
-          api.health() as Promise<unknown>,
-        ])
-        setProjects(p.projects)
-        setHealth(h as HealthData)
-      } catch (e: any) {
-        setError(e.message)
-      }
+  const load = useCallback(async () => {
+    try {
+      const [b, h] = await Promise.all([loadProjectBundles(), api.health() as Promise<unknown>])
+      setBundles(b)
+      setHealth(h as HealthLite)
+      setError('')
+    } catch (e: any) {
+      setError(e.message)
     }
+  }, [])
+
+  useEffect(() => {
     load()
     const t = setInterval(load, 10000)
     return () => clearInterval(t)
-  }, [])
+  }, [load])
 
   if (error) return <p className="error">{error}</p>
-  if (!health) return <p className="muted">Loading…</p>
+  if (!bundles || !health) return <p className="muted">Loading…</p>
 
-  const activeCount = projects.length
-  const inProduction = health.active_jobs
-  const recent = [...projects]
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-    .slice(0, 5)
+  const finalStates = bundles
+    .map((b) => ({ b, final: latestFinal(b.artifacts) }))
+    .filter((x) => x.final)
+  const forReview = finalStates.filter((x) => {
+    const ap = latestApproval(x.b.approvals, x.final!.id)
+    return !ap
+  }).length
+  const approved = finalStates.filter((x) => {
+    const ap = latestApproval(x.b.approvals, x.final!.id)
+    return ap?.decision === 'approved'
+  }).length
 
   const stats = [
-    { label: 'Active projects', value: activeCount, sub: `${recent.length} recently updated` },
-    { label: 'In production', value: inProduction, sub: inProduction > 0 ? 'renders running' : 'idle' },
-    {
-      label: 'Publishing',
-      value: health.publish_scheduled,
-      sub: health.n8n_webhook_configured ? 'enabled' : 'disabled',
-    },
-    { label: 'System', value: health.status === 'ok' ? 'OK' : '!', sub: health.db_ok ? 'database ready' : 'db issue' },
+    { label: 'Projects', value: bundles.length, sub: 'total productions' },
+    { label: 'In Progress', value: health.active_jobs, sub: health.active_jobs ? 'rendering now' : 'idle' },
+    { label: 'For Review', value: forReview, sub: forReview ? 'awaiting approval' : 'nothing pending' },
+    { label: 'Approved', value: approved, sub: 'ready to export' },
   ]
+
+  const recent = [...bundles]
+    .sort((a, b) => b.project.updated_at.localeCompare(a.project.updated_at))
+    .slice(0, 6)
 
   return (
     <div className="overview">
-      <div className="overview-header">
+      <div className="page-head">
         <div>
-          <h1>Production overview</h1>
-          <p className="muted">Your creative pipeline at a glance.</p>
+          <h1>Production Overview</h1>
+          <p className="page-sub muted">Your creative pipeline at a glance.</p>
         </div>
-        <Link to="/" className="btn btn-primary">+ New production</Link>
+        <Link to="/?new=1" className="btn-primary">
+          + New Project
+        </Link>
+      </div>
+
+      <div className="home-status" aria-label="System status">
+        <span className={`dot ${health.status === 'ok' ? 'dot-ok' : 'dot-bad'}`} />
+        <span>{health.status === 'ok' ? 'System healthy' : 'System degraded'}</span>
+        <span className="muted">·</span>
+        <span className="muted">{health.active_jobs} active jobs</span>
+        <span className="muted">·</span>
+        <span className="muted">publishing {health.n8n_webhook_configured ? 'on' : 'off'}</span>
       </div>
 
       <div className="stat-grid">
@@ -79,74 +90,62 @@ export default function OverviewPage() {
         ))}
       </div>
 
-      <div className="overview-columns">
-        <div className="overview-main">
-          <h2>Recent projects</h2>
-          {recent.length === 0 ? (
-            <p className="muted">No projects yet. <Link to="/">Create your first production</Link>.</p>
-          ) : (
-            <div className="recent-list">
-              {recent.map((p) => (
-                <Link key={p.id} to={`/projects/${p.id}`} className="recent-item">
-                  <div className="recent-name">{p.name}</div>
-                  <div className="recent-meta muted">
-                    {p.platform} · {p.duration_s}s target
-                  </div>
-                  <span className={`badge badge-${p.status === 'ready' ? 'succeeded' : p.status === 'error' ? 'failed' : ''}`}>
-                    {p.status}
-                  </span>
-                </Link>
-              ))}
-            </div>
-          )}
-          <p className="muted" style={{ marginTop: 12 }}>
-            <Link to="/">View all projects →</Link>
-          </p>
-        </div>
-
-        <div className="overview-side">
-          <h2>System health</h2>
-          <div className="health-list">
-            <div className="health-row">
-              <span>Backend</span>
-              <span className={`dot ${health.status === 'ok' ? 'dot-ok' : 'dot-bad'}`} />
-            </div>
-            <div className="health-row">
-              <span>Database</span>
-              <span className={`dot ${health.db_ok ? 'dot-ok' : 'dot-bad'}`} />
-            </div>
-            <div className="health-row">
-              <span>Suite tools</span>
-              <span className={`dot ${health.suite_tools_found ? 'dot-ok' : 'dot-bad'}`} />
-            </div>
-            <div className="health-row">
-              <span>FFmpeg</span>
-              <span className={`dot ${health.ffmpeg_found ? 'dot-ok' : 'dot-bad'}`} />
-            </div>
-            <div className="health-row">
-              <span>Publishing</span>
-              <span className={`badge ${health.n8n_webhook_configured ? 'badge-succeeded' : ''}`}>
-                {health.n8n_webhook_configured ? 'on' : 'off'}
-              </span>
-            </div>
-            {health.publish_failed > 0 && (
-              <div className="health-row health-warn">
-                <span>Failed publishes</span>
-                <span className="badge badge-failed">{health.publish_failed}</span>
-              </div>
-            )}
-            {health.publish_overdue > 0 && (
-              <div className="health-row health-warn">
-                <span>Overdue publishes</span>
-                <span className="badge badge-cancelled">{health.publish_overdue}</span>
-              </div>
-            )}
-          </div>
-          <p className="muted" style={{ marginTop: 12, fontSize: 'var(--font-xs)' }}>
-            Timezone: {health.timezone} · Polling every 10 s
-          </p>
-        </div>
+      <div className="panel-head home-recent-head">
+        <span className="panel-title">Recent projects</span>
+        <Link to="/" className="muted small">
+          View all →
+        </Link>
       </div>
+
+      {recent.length === 0 ? (
+        <div className="empty-state">
+          <p>No projects yet.</p>
+          <p className="muted">
+            Create your first production to start importing footage — <Link to="/?new=1">New Project</Link>.
+          </p>
+        </div>
+      ) : (
+        <div className="grid project-grid">
+          {recent.map((b) => {
+            const state = deriveProductionState(b)
+            const final = latestFinal(b.artifacts)
+            return (
+              <Link key={b.project.id} to={`/projects/${b.project.id}`} className="project-card2">
+                <div className="pc-media">
+                  {final ? (
+                    <VideoThumb className="pc-thumb" src={`/api/artifacts/${final.id}/preview`} />
+                  ) : (
+                    <div className="pc-collage" aria-hidden="true">
+                      {b.media.slice(0, 3).map((m) => (
+                        <span key={m.id} className="pc-collage-tile">
+                          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                            <rect x="3" y="5" width="18" height="14" rx="2" />
+                            <path d="M3 9h18M8 5l-2 4M13 5l-2 4M18 5l-2 4" />
+                          </svg>
+                          <b>{m.filename}</b>
+                        </span>
+                      ))}
+                      {b.media.length === 0 && <span className="pc-media-empty">No footage yet</span>}
+                    </div>
+                  )}
+                </div>
+                <div className="pc-body">
+                  <div className="pc-title-row">
+                    <span className="project-card-name">{b.project.name}</span>
+                    <span className={`pc-dot tone-${state.tone}`} title={state.label} />
+                  </div>
+                  <div className="project-card-meta muted">
+                    {state.label} / {b.media.length} clip{b.media.length === 1 ? '' : 's'}
+                  </div>
+                  <div className="project-card-foot muted small">
+                    <span>Updated {fmtDate(b.project.updated_at)}</span>
+                  </div>
+                </div>
+              </Link>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }

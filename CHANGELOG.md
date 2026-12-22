@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-12-22 — Simplified UI: Filmora-style editor + persistent AI Director chat
+
+Following `external_docs/AI-VID-Simplified-UI-Reference-Pack` (implementation guide + editor & overview mockups).
+
+**Navigation simplified to five sections** (icon rail, `components/AppShell.tsx`): Home (`/overview`), Projects (`/`), Media (`/footage`), Review & Export (`/approvals`), Settings (`/settings`). The old secondary pages (Production jobs, Agent Activity, Agent Logs, Publishing, Timelines, Assets/Templates, System Health) remain fully available under **Settings → Advanced** — nothing deleted.
+
+**Editor rebuild (`pages/ProjectPage.tsx`, `components/DirectorChat.tsx`, `components/TimelinePreview.tsx`)**
+- Top bar: `Projects › {project} › state`, real **Synced** status (all actions persist immediately — no fake Save/undo), 16:9 / 9:16 preview-frame toggle, **Export** → Review & Export for this project.
+- Left panel with tabs: **Media** (import file/path, search, real clip tiles with probe metadata, selected-clip info), **Audio** (music mode + upload/path), **Titles / Transitions / Effects** → truthful "not available in this build".
+- Center: large preview of the latest final render; **Render preview** strip (length, pace, music summary, Run/Cancel, live stage pills); **Timeline preview** — read-only labelled prototype: ruler + V1 video clip blocks + A1 natural audio, proportional to real clip durations; explicit note that trimming/sequencing/titles/effects are not implemented.
+- Collapsible **Advanced details** drawer: job history (cancel/retry/log), artifacts, approval record, live log (View log in chat opens it).
+- Persistent right **AI Director** panel: real chat via existing API, provider selector, Online/Offline from configured provider state, suggested command chips (prefill composer only), collapsed "Production details" (current task + stages + log, review gate, planned specialists labelled) — no specialist/log clutter in the main chat.
+
+**Review & Export (`pages/ApprovalsPage.tsx`)**: review list with real preview thumbs, selected preview, review notes, Request Changes / Approve & Export (existing approval API), compact **Validation checklist** from real QC report (scores + issues; Run QC check when none yet), real export options (format MP4 H.264, resolution/aspect/runtime from loaded video metadata) and the existing **PublishPanel** (dry-run/publish/schedule + caption draft) moved here from the editor.
+
+**Home / Projects / Media / Settings**: Home restyled (Production Overview stats from real bundles + active jobs, recent projects with real previews, + New Project); Projects opens create panel via `/?new=1`; Media has All/Video/Audio/Image tabs + search (only video assets exist as media records — Audio/Image show truthful empty states); Settings tabs — General (read-only facts + real "Default preview aspect" preference), AI Providers (state rows + config forms), System Health (embedded live checks), Advanced (links to consolidated pages).
+
+**Not fabricated:** timeline editing, source-clip playback/thumbnails (INPUT media is not streamed), recording, undo/redo, titles/transitions/effects, specialist agents, telemetry.
+
+**Verified:** `pytest backend/tests` → **54 passed**; `npm run build` → clean; CDP screenshots at 1920×1080 saved in `external_docs/screenshots-simplified/` (editor, home, review, media, settings). Fixed a PowerShell encoding corruption introduced while patching `ProjectPage.tsx` (verified clean scan).
+
 ## 2026-12-22 — AI-VID PDF visual alignment (following the real PDF pages) + pool fix
 
 **Context:** the earlier Phases B–F followed the PDF's *text* (extracted via pypdf) and the PNG mockup, but never its rendered visuals. After rendering the 7 PDF pages and reviewing them, the following gaps were closed.

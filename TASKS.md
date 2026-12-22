@@ -157,6 +157,15 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 - [x] Fixed SQLite pool exhaustion (`QueuePool limit reached`) exposed by aggregate bursts: pool 20+40, health reuses request session; 42 concurrent reqs all 200
 - [x] Verified: 54/54 backend tests, clean build, 1920×1080 CDP screenshots
 
+## AI-VID Simplified UI (Filmora-style editor + Director chat) ✅ COMPLETE (2026-12-22)
+
+- [x] Navigation simplified to 5 rail destinations (Home, Projects, Media, Review & Export, Settings); old pages consolidated under Settings → Advanced (nothing deleted)
+- [x] Filmora-style editor: top bar (breadcrumb, Synced, 16:9/9:16 frame, Export), left tabs (Media / Audio / Titles / Transitions / Effects), large preview, render-options strip, labelled read-only timeline preview, collapsible advanced details
+- [x] Persistent AI Director chat: real chat + provider selector + suggested command chips (prefill only) + collapsed production details (task, review gate, planned specialists)
+- [x] Review & Export page: review list, preview, notes, Request Changes / Approve & Export, compact real QC checklist, export options from real metadata, PublishPanel moved here
+- [x] Home restyle (real stats + recent projects), Media tabs + search, Projects `?new=1`, Settings tabs (General / AI Providers / System Health / Advanced)
+- [x] Verified: 54/54 backend tests, clean build, 1920×1080 CDP screenshots in `external_docs/screenshots-simplified/`
+
 ## Standing chores
 
 - [x] `CHANGELOG.md` maintained per milestone (M0–M9 + AI-VID redesign)

@@ -20,7 +20,7 @@ interface HealthData {
   publish_overdue: number
 }
 
-export default function HealthPage() {
+export default function HealthPage({ embedded = false }: { embedded?: boolean }) {
   const [health, setHealth] = useState<HealthData | null>(null)
   const [providers, setProviders] = useState<Provider[] | null>(null)
   const [error, setError] = useState('')
@@ -80,12 +80,14 @@ export default function HealthPage() {
 
   return (
     <div>
-      <div className="page-head">
-        <div>
-          <h1>System Health</h1>
-          <p className="page-sub muted">Live status of platform components. Refreshes every 5 seconds.</p>
+      {!embedded && (
+        <div className="page-head">
+          <div>
+            <h1>System Health</h1>
+            <p className="page-sub muted">Live status of platform components. Refreshes every 5 seconds.</p>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="stat-grid">
         {publishStats.map((s) => (

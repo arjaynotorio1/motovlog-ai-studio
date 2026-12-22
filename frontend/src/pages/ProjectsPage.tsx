@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import VideoThumb from '../components/VideoThumb'
 import {
@@ -28,10 +28,11 @@ function matchQuery(b: ProjectBundle, q: string): boolean {
 }
 
 export default function ProjectsPage() {
+  const [params] = useSearchParams()
   const [bundles, setBundles] = useState<ProjectBundle[] | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [showCreate, setShowCreate] = useState(false)
+  const [showCreate, setShowCreate] = useState(params.get('new') === '1')
   const [name, setName] = useState('')
   const [platform, setPlatform] = useState('instagram_reels')
   const [duration, setDuration] = useState(45)
@@ -97,7 +98,7 @@ export default function ProjectsPage() {
       <div className="page-head">
         <div>
           <h1>Projects</h1>
-          <p className="page-sub muted">All productions in your workspace.</p>
+          <p className="page-sub muted">Manage and open your video projects.</p>
         </div>
         <button className="btn-primary" aria-expanded={showCreate} onClick={() => setShowCreate((v) => !v)}>
           {showCreate ? 'Close' : '+ New project'}

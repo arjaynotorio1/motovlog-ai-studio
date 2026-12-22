@@ -20,16 +20,19 @@ export default function ChatPanel({
   projectId,
   onJobCreated,
   providerId,
+  suggestions = [],
 }: {
   projectId: string
   onJobCreated: () => void
   providerId?: string | null
+  suggestions?: string[]
 }) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const boxRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     api.chatHistory(projectId).then((b) => setMessages(b.messages)).catch(() => {})
@@ -40,6 +43,11 @@ export default function ChatPanel({
       if (boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight
     })
   }, [messages])
+
+  function applySuggestion(text: string) {
+    setInput(text)
+    inputRef.current?.focus()
+  }
 
   async function send(e: React.FormEvent) {
     e.preventDefault()
@@ -94,9 +102,9 @@ export default function ChatPanel({
     <div className="chat-panel">
       <div className="chat-box" ref={boxRef} aria-live="polite">
         {messages.length === 0 && (
-          <p className="muted">
-            Ask for a reel in plain words, e.g. “cut a 30s fast reel from this ride, the music is commercial”.
-            The assistant proposes an action; you confirm it.
+          <p className="muted chat-empty">
+            Describe the edit you want, e.g. “cut a 30-second fast reel — the music is commercial”. The Director
+            proposes an action; you confirm it before anything runs.
           </p>
         )}
         {messages.map((m) => (
@@ -114,10 +122,12 @@ export default function ChatPanel({
                 {m.status === 'proposed' ? (
                   <>
                     <span className="badge badge-running">proposed: {describeAction(m.actions[0])}</span>
-                    <button className="secondary" onClick={() => dismiss(m)}>
+                    <button className="secondary btn-xs" onClick={() => dismiss(m)}>
                       Dismiss
                     </button>
-                    <button onClick={() => execute(m)}>Run this</button>
+                    <button className="btn-xs" onClick={() => execute(m)}>
+                      Run this
+                    </button>
                   </>
                 ) : (
                   <span className={`badge badge-${m.status === 'executed' ? 'succeeded' : ''}`}>
@@ -130,13 +140,25 @@ export default function ChatPanel({
         ))}
       </div>
       {error && <p className="error">{error}</p>}
-      <form className="row" onSubmit={send}>
+      {suggestions.length > 0 && (
+        <div className="chat-suggestions" aria-label="Suggested commands">
+          {suggestions.map((s) => (
+            <button key={s} type="button" className="chat-suggestion" onClick={() => applySuggestion(s)}>
+              {s}
+            </button>
+          ))}
+        </div>
+      )}
+      <form className="chat-composer" onSubmit={send}>
         <input
-          placeholder="Ask the Director…"
+          ref={inputRef}
+          placeholder="Describe your edit or ask anything…"
           value={input}
           onChange={(e) => setInput(e.target.value)}
         />
-        <button disabled={sending || !input.trim()}>{sending ? 'Thinking…' : 'Send'}</button>
+        <button className="btn-primary chat-send" disabled={sending || !input.trim()} aria-label="Send message">
+          {sending ? '…' : 'Send'}
+        </button>
       </form>
     </div>
   )
