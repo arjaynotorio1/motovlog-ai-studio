@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api", tags=["chat"])
 CHAT_HISTORY_LIMIT = 20
 ACTION_TYPES = {"create_fast_job", "qc_check"}
 
-SYSTEM_PROMPT = """You are the production assistant inside Motovlog AI Studio, a local app that turns motorcycle ride footage into social media reels by driving deterministic video tools.
+SYSTEM_PROMPT = """You are the AI Director inside AI-VID Production Suite, a local app that turns motorcycle ride footage into social media reels by driving deterministic video tools.
 
 Your job: understand the user's creative request for THIS project and propose at most ONE next action. You never run anything yourself; the user reviews and confirms every action.
 
@@ -35,6 +35,8 @@ Respond with ONLY a JSON object, no markdown fences, in exactly this shape:
 
 Rules:
 - If required details are missing (e.g. music rights for a music request, desired duration), ask instead of guessing: set action to null and question to your question.
+- When the project state lists music files in AUDIO/music and the user refers to an uploaded/already-added track, use that file's absolute path as music_path; never invent a path that is not listed.
+- When recent jobs failed, explain the real error from the project state in plain words instead of guessing.
 - Never invent options that violate the ranges above; the backend validates and will drop invalid actions.
 - You cannot publish, delete, or touch files. If asked for something you cannot do, say so in reply with action null.
 - Be concise."""
@@ -88,13 +90,28 @@ def _project_context(db: Session, project: Project) -> str:
             )
     else:
         lines.append("INPUT/ is empty (no footage imported yet).")
+    music_dir = Path(project.root_path) / "AUDIO" / "music"
+    if music_dir.is_dir():
+        tracks = sorted(p for p in music_dir.iterdir() if p.is_file())
+        if tracks:
+            lines.append("Music files uploaded to the project (use the absolute path as music_path):")
+            for t in tracks[:10]:
+                lines.append(f"- {t}")
     jobs = db.scalars(
         select(Job).where(Job.project_id == project.id).order_by(Job.created_at.desc()).limit(5)
     ).all()
     if jobs:
         lines.append("Recent jobs:")
         for j in jobs:
-            lines.append(f"- {j.job_type} {j.status}")
+            line = f"- {j.job_type} {j.status}"
+            if j.error_summary:
+                raw_lines = [ln.strip() for ln in j.error_summary.strip().splitlines() if ln.strip()]
+                meaningful = next(
+                    (ln for ln in reversed(raw_lines) if "error" in ln.lower()),
+                    raw_lines[-1] if raw_lines else "",
+                )
+                line += f" — error: {meaningful[:220]}"
+            lines.append(line)
     latest_final = db.scalars(
         select(Artifact).where(Artifact.project_id == project.id, Artifact.type == "final_video")
         .order_by(Artifact.created_at.desc()).limit(1)

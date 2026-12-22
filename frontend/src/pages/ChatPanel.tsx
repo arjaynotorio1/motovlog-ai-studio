@@ -7,6 +7,8 @@ const ACTION_LABELS: Record<string, string> = {
   qc_check: 'Run QC on latest final',
 }
 
+type LocalMessage = ChatMessage & { failed?: boolean }
+
 function describeAction(a: { type: string; options?: Record<string, unknown> }): string {
   if (a.type === 'create_fast_job' && a.options) {
     const o = a.options
@@ -27,7 +29,7 @@ export default function ChatPanel({
   providerId?: string | null
   suggestions?: string[]
 }) {
-  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [messages, setMessages] = useState<LocalMessage[]>([])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
@@ -68,9 +70,9 @@ export default function ChatPanel({
     setInput('')
     try {
       const reply = await api.chat(projectId, optimistic.content, providerId)
-      setMessages((prev) => [...prev.filter((m) => m.id !== optimistic.id), reply])
+      setMessages((prev) => [...prev, reply])
     } catch (e: any) {
-      setMessages((prev) => prev.filter((m) => m.id !== optimistic.id))
+      setMessages((prev) => prev.map((m) => (m.id === optimistic.id ? { ...m, failed: true } : m)))
       setError(e.message)
     } finally {
       setSending(false)
@@ -108,8 +110,9 @@ export default function ChatPanel({
           </p>
         )}
         {messages.map((m) => (
-          <div key={m.id} className={`chat-msg chat-${m.role}`}>
+          <div key={m.id} className={`chat-msg chat-${m.role} ${m.failed ? 'chat-failed' : ''}`}>
             <div className="chat-content">{m.content}</div>
+            {m.failed && <div className="chat-failed-note">Not delivered — see the error below.</div>}
             {m.warnings.length > 0 && (
               <ul className="chat-warnings">
                 {m.warnings.map((w, i) => (

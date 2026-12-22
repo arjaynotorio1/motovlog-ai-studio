@@ -94,6 +94,7 @@ export default function ProjectPage() {
   const [launching, setLaunching] = useState(false)
 
   const detailsRef = useRef<HTMLDetailsElement>(null)
+  const [previewReleased, setPreviewReleased] = useState(false)
   const [logText, setLogText] = useState('')
   const logJobRef = useRef<string | null>(null)
   const logOffsetRef = useRef(0)
@@ -139,7 +140,10 @@ export default function ProjectPage() {
       const j = await api.getJob(activeJob.id).catch(() => null)
       if (j) {
         setJobs((prev) => prev.map((x) => (x.id === j.id ? j : x)))
-        if (j.status !== 'queued' && j.status !== 'running') loadAll()
+        if (j.status !== 'queued' && j.status !== 'running') {
+          setPreviewReleased(false)
+          loadAll()
+        }
       }
     }, 1500)
     return () => clearInterval(t)
@@ -232,13 +236,16 @@ export default function ProjectPage() {
     setLaunching(true)
     setError('')
     setNotice('')
+    setPreviewReleased(true)
     try {
+      await new Promise((resolve) => setTimeout(resolve, 700))
       const options: Record<string, unknown> = { duration_s: duration, pace, music_mode: musicMode }
       if (musicMode !== 'none') options.music_path = musicPath.trim()
       const j = await api.createJob(id, { job_type: 'fast_reel', options })
       setFollowJobId(j.id)
       await loadAll()
     } catch (e: any) {
+      setPreviewReleased(false)
       setError(e.message)
     } finally {
       setLaunching(false)
@@ -247,11 +254,14 @@ export default function ProjectPage() {
 
   async function retry(jobId: string) {
     setError('')
+    setPreviewReleased(true)
     try {
+      await new Promise((resolve) => setTimeout(resolve, 700))
       const j = await api.retryJob(jobId)
       setFollowJobId(j.id)
       await loadAll()
     } catch (e: any) {
+      setPreviewReleased(false)
       setError(e.message)
     }
   }
@@ -522,7 +532,7 @@ export default function ProjectPage() {
         {/* CENTER */}
         <section className="editor-center">
           <div className="editor-preview-wrap">
-            {latestFinal ? (
+            {latestFinal && !previewReleased ? (
               <div className={`editor-preview-frame ${frame === '16:9' ? 'frame-16x9' : 'frame-9x16'}`}>
                 <video
                   key={latestFinal.id}
@@ -534,17 +544,30 @@ export default function ProjectPage() {
               </div>
             ) : (
               <div className="editor-preview-empty">
-                <p>No rendered preview yet.</p>
-                <p className="muted small">
-                  Set the render options below and choose “Render preview” — the deterministic pipeline probes,
-                  cuts, grades and mixes your footage, then the result appears here.
-                </p>
+                {previewReleased ? (
+                  <>
+                    <p>Rendering preview…</p>
+                    <p className="muted small">
+                      The preview player is unloaded while the pipeline renders and replaces the final file.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p>No rendered preview yet.</p>
+                    <p className="muted small">
+                      Set the render options below and choose “Render preview” — the deterministic pipeline probes,
+                      cuts, grades and mixes your footage, then the result appears here.
+                    </p>
+                  </>
+                )}
               </div>
             )}
             <div className="editor-preview-meta">
-              {latestFinal
-                ? `Latest render ${versionOf(latestFinal.path) || ''} · ${fmtBytes(latestFinal.size_bytes)} · ${fmtDate(latestFinal.created_at)} · validated ${latestFinal.validation}`
-                : 'No render yet'}
+              {previewReleased
+                ? 'Rendering preview…'
+                : latestFinal
+                  ? `Latest render ${versionOf(latestFinal.path) || ''} · ${fmtBytes(latestFinal.size_bytes)} · ${fmtDate(latestFinal.created_at)} · validated ${latestFinal.validation}`
+                  : 'No render yet'}
             </div>
           </div>
 

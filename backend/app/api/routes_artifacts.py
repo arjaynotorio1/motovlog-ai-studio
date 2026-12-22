@@ -29,6 +29,44 @@ PREVIEWABLE = {"final_video", "preview", "fast_run_report", "master_mix", "qc_re
 APPROVABLE = {"final_video", "master_mix", "preview"}
 
 
+def _open_shared(path: Path):
+    """Open a file for reading with delete-sharing on Windows.
+
+    The pipeline replaces FINAL/<platform>/mixed.mp4 on every render. A plain
+    Python open() on Windows does not pass FILE_SHARE_DELETE, so an in-flight
+    preview stream (editor <video>, review page, canvas thumb) would make the
+    suite's unlink() fail with WinError 32. Sharing delete keeps previews
+    playable and lets the render replace the output file.
+    """
+    if os.name != "nt":
+        return path.open("rb")
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.restype = wintypes.HANDLE
+    create_file.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    GENERIC_READ = 0x80000000
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_SHARE_DELETE = 1, 2, 4
+    OPEN_EXISTING = 3
+    FILE_ATTRIBUTE_NORMAL = 0x80
+    invalid = ctypes.c_void_p(-1).value
+    handle = create_file(
+        str(path), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None,
+    )
+    if handle == invalid or handle is None:
+        raise OSError(ctypes.get_last_error(), f"cannot open {path}")
+    fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    return os.fdopen(fd, "rb", buffering=0)
+
+
 def _approval_out(a: Approval) -> dict:
     current = Path(a.artifact_path).stat().st_size if Path(a.artifact_path).is_file() else None
     if current is None:
@@ -143,7 +181,7 @@ def preview_artifact(artifact_id: str, request: Request, db: Session = Depends(g
             raise error(416, "bad_range", "unsatisfiable range header")
 
     def iter_file():
-        with path.open("rb") as fh:
+        with _open_shared(path) as fh:
             fh.seek(start)
             remaining = end - start + 1
             while remaining > 0:

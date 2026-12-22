@@ -1371,3 +1371,7 @@ canvas.pc-thumb, canvas.review-thumb { width: 100%; height: 100%; object-fit: co
 .adv-link:hover { border-color: var(--accent); }
 .adv-link-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .adv-link-name { font-weight: 700; font-size: 14px; }
+
+/* Chat: failed (not delivered) user message stays visible */
+.chat-msg.chat-failed { border-color: rgba(224, 90, 90, 0.55) !important; }
+.chat-failed-note { color: var(--bad); font-size: 10px; margin-top: 4px; }

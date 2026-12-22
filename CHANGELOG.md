@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-22 — Fix: render failing on locked FINAL file; chat messages disappearing; Director context gaps
+
+**Symptoms reported:** every fast_reel render on `test02-22-12-2026` failed; sent chat messages vanished; the Director could not see the job errors or the uploaded music.
+
+**Root causes + fixes**
+- **Render `PermissionError [WinError 32]` on `FINAL\instagram_reels\mixed.mp4`** — the suite's `link_or_copy` unlinks the old final before relinking; the editor/review preview streams that same file and Python's plain `open()` on Windows lacks `FILE_SHARE_DELETE`, so the unlink was refused while a preview was loaded. Fixed in `routes_artifacts._open_shared` (CreateFileW with READ/WRITE/DELETE sharing on Windows) and the editor now unloads the preview `<video>` before starting/retrying a render and reloads it when the job ends.
+- **Chat messages vanished after sending** — `ChatPanel` removed the optimistic user bubble once the reply arrived (the message only reappeared after a page reload). Now the user bubble stays; failed sends stay visible marked "Not delivered".
+- **Director didn't know what was happening** — `_project_context` now includes the real failed-job error line (e.g. the PermissionError) and the project's uploaded music files from `AUDIO/music/` (absolute paths usable as `music_path`); the system prompt now tells the Director to use them and to explain real job errors. Also renamed the prompt identity to AI-VID Production Suite.
+
+**Verified**
+- Live repro: held an open preview stream on the latest final while running the user's exact job (30s, fast, licensed music with the uploaded track) → **succeeded** (probe/fast_run/validate); new FINAL is exactly 30.000s.
+- `pytest backend/tests` → **54 passed**; `npm run build` → clean.
+
 ## 2026-12-22 — Simplified UI: Filmora-style editor + persistent AI Director chat
 
 Following `external_docs/AI-VID-Simplified-UI-Reference-Pack` (implementation guide + editor & overview mockups).
