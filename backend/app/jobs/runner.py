@@ -248,6 +248,13 @@ def _stage_probe(project_root: Path, options: dict, log: Callable, cancel_event:
 
 def _stage_fast_run(project_root: Path, options: dict, log: Callable, cancel_event: threading.Event) -> dict:
     _check_cancel(cancel_event)
+    music_path = None
+    music_file = options.get("music_file")
+    if music_file:
+        candidate = project_root / "AUDIO" / "music" / music_file
+        if not candidate.is_file():
+            raise _StageFailure(f"music file not found in AUDIO/music: {music_file}")
+        music_path = str(candidate)
     result = suite_tools.run_fast(
         project_root,
         on_line=log,
@@ -255,7 +262,7 @@ def _stage_fast_run(project_root: Path, options: dict, log: Callable, cancel_eve
         duration_s=options["duration_s"],
         pace=options["pace"],
         music_mode=options["music_mode"],
-        music_path=options.get("music_path"),
+        music_path=music_path,
         preset=options.get("preset"),
         platform=options["platform"],
     )

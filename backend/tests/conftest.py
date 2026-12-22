@@ -47,7 +47,7 @@ def fake_provider():
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    state = {"openai_hits": 0, "anthropic_hits": 0}
+    state = {"openai_hits": 0, "anthropic_hits": 0, "vision_hits": 0}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -99,6 +99,26 @@ def fake_provider():
                     self._send(200, {
                         "id": "chatcmpl-test",
                         "choices": [{"message": {"role": "assistant", "content": reply}}],
+                    })
+                    return
+                if model == "vision-model":
+                    has_image = False
+                    for m in body.get("messages") or []:
+                        content = m.get("content")
+                        if isinstance(content, list) and any(
+                            isinstance(part, dict) and part.get("type") == "image_url" for part in content
+                        ):
+                            has_image = True
+                    if not has_image:
+                        self._send(400, {"error": {"message": "vision model requires image_url parts"}})
+                        return
+                    state["vision_hits"] += 1
+                    self._send(200, {
+                        "id": "chatcmpl-vision",
+                        "choices": [{"message": {"role": "assistant", "content": json.dumps({
+                            "summary": "A rider on a street at dusk; road markings and streetlights are visible.",
+                            "scenes": [{"start_s": 0, "end_s": 4, "description": "Street ahead, rider in frame."}],
+                        })}}],
                     })
                     return
                 if model == "caption-bad":

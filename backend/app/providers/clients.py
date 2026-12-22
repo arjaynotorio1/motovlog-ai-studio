@@ -47,8 +47,31 @@ def complete(
     history: list[dict],
     timeout: float = 60.0,
     max_tokens: int = 1200,
+    images: list[bytes] | None = None,
 ) -> ProviderTestResult:
+    import base64
+
     base = (base_url or "").rstrip("/")
+    hist = [dict(m) for m in history]
+    if images and hist:
+        last_user_idx = max((i for i, m in enumerate(hist) if m.get("role") == "user"), default=None)
+        if last_user_idx is not None:
+            text = str(hist[last_user_idx].get("content") or "")
+            imgs_b64 = [base64.b64encode(b).decode("ascii") for b in images]
+            if protocol == PROTOCOL_ANTHROPIC:
+                blocks: list[dict] = [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b}}
+                    for b in imgs_b64
+                ]
+                blocks.append({"type": "text", "text": text})
+                hist[last_user_idx]["content"] = blocks
+            else:
+                parts: list[dict] = [{"type": "text", "text": text}]
+                parts += [
+                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}}
+                    for b in imgs_b64
+                ]
+                hist[last_user_idx]["content"] = parts
     if protocol == PROTOCOL_ANTHROPIC:
         url = f"{base}/messages"
         headers = {
@@ -60,7 +83,7 @@ def complete(
             "model": model,
             "max_tokens": max_tokens,
             "system": system_prompt,
-            "messages": history,
+            "messages": hist,
         }
     elif protocol == PROTOCOL_OPENAI_CHAT:
         url = f"{base}/chat/completions"
@@ -70,7 +93,7 @@ def complete(
         }
         payload = {
             "model": model,
-            "messages": [{"role": "system", "content": system_prompt}, *history],
+            "messages": [{"role": "system", "content": system_prompt}, *hist],
             "max_tokens": max_tokens,
         }
     else:

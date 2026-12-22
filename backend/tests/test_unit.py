@@ -68,15 +68,21 @@ class TestJobOptions:
         with pytest.raises(ValueError):
             JobOptions(music_mode="cd")
 
-    def test_music_path_required_for_licensed(self):
+    def test_music_file_required_for_licensed(self):
         opts = JobOptions(music_mode="licensed")
         with pytest.raises(ValueError):
             opts.model_validate_semantic()
 
-    def test_music_path_forbidden_when_none(self):
-        opts = JobOptions(music_mode="none", music_path="D:/x.mp3")
+    def test_music_file_forbidden_when_none(self):
+        opts = JobOptions(music_mode="none", music_file="x.mp3")
         with pytest.raises(ValueError):
             opts.model_validate_semantic()
+
+    def test_music_file_rejects_paths(self):
+        with pytest.raises(ValueError):
+            JobOptions(music_mode="licensed", music_file="D:/music/x.mp3")
+        with pytest.raises(ValueError):
+            JobOptions(music_mode="licensed", music_file="sub/x.mp3")
 
     def test_only_fit_reframe(self):
         with pytest.raises(ValueError):

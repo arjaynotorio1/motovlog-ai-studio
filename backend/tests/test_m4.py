@@ -112,7 +112,7 @@ def test_chat_valid_action_invalid_options_is_dropped(client, fixture_clip, fake
     r = client.post(f"/api/projects/{project_id}/chat", json={"message": f"PLAN: {plan}"})
     msg = r.json()
     assert msg["actions"] == []
-    assert any("music_path is required" in w for w in msg["warnings"])
+    assert any("music_file is required" in w for w in msg["warnings"])
 
 
 def test_chat_question_flow_and_history(client, fixture_clip, fake_provider, monkeypatch):

@@ -154,3 +154,50 @@ def music_waveform(project_id: str, filename: str, db: Session = Depends(get_db)
         return media_cache.ensure_waveform(f"music-{filename}", path)
     except Exception as exc:  # noqa: BLE001
         raise error(500, "waveform_failed", str(exc))
+
+
+@router.get("/media/{asset_id}/analysis")
+def media_analysis(project_id: str, asset_id: str, force: bool = Query(default=False), db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    asset, _ = _asset_or_404(db, project, asset_id)
+    from ..editor import footage
+    from .routes_chat import _resolve_provider
+    try:
+        defn, row, key = _resolve_provider(db)
+    except Exception:  # noqa: BLE001
+        defn = None
+    provider = (defn, row, key) if defn is not None else None
+    try:
+        data = footage.ensure_analysis(project, asset, provider=provider, force=force)
+    except Exception as exc:  # noqa: BLE001
+        raise error(500, "analysis_failed", str(exc))
+    return footage.analysis_with_urls(project_id, asset_id, data)
+
+
+@router.post("/media/{asset_id}/analysis")
+def media_analysis_refresh(project_id: str, asset_id: str, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    asset, _ = _asset_or_404(db, project, asset_id)
+    from ..editor import footage
+    from .routes_chat import _resolve_provider
+    try:
+        defn, row, key = _resolve_provider(db)
+    except Exception:  # noqa: BLE001
+        defn = None
+    provider = (defn, row, key) if defn is not None else None
+    try:
+        data = footage.ensure_analysis(project, asset, provider=provider, force=True)
+    except Exception as exc:  # noqa: BLE001
+        raise error(500, "analysis_failed", str(exc))
+    return footage.analysis_with_urls(project_id, asset_id, data)
+
+
+@router.get("/media/{asset_id}/contact")
+def media_contact(project_id: str, asset_id: str, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    asset, _ = _asset_or_404(db, project, asset_id)
+    from ..editor import footage
+    p = footage.contact_file(project_id, asset_id)
+    if not p.is_file():
+        raise error(404, "not_found", "no contact sheet generated yet")
+    return FileResponse(p, media_type="image/jpeg")

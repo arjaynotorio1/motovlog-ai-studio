@@ -48,7 +48,7 @@ class JobOptions(BaseModel):
     pace: str = "medium"
     reframe: str = "fit"
     music_mode: str = "none"
-    music_path: Optional[str] = None
+    music_file: Optional[str] = None
     preset: Optional[str] = None
     platform: str = "instagram_reels"
 
@@ -87,11 +87,23 @@ class JobOptions(BaseModel):
             raise ValueError(f"preset must be one of {sorted(PRESETS)}")
         return v
 
+    @field_validator("music_file")
+    @classmethod
+    def _music_file(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        v = v.strip()
+        if not v:
+            return None
+        if any(sep in v for sep in ("/", "\\")) or v.startswith(".") or ".." in v:
+            raise ValueError("music_file must be a bare filename inside AUDIO/music (no paths)")
+        return v
+
     def model_validate_semantic(self) -> None:
-        if self.music_mode == "none" and self.music_path:
-            raise ValueError("music_path must be empty when music_mode is 'none'")
-        if self.music_mode in {"licensed", "commercial"} and not self.music_path:
-            raise ValueError(f"music_path is required when music_mode is '{self.music_mode}'")
+        if self.music_mode == "none" and self.music_file:
+            raise ValueError("music_file must be empty when music_mode is 'none'")
+        if self.music_mode in {"licensed", "commercial"} and not self.music_file:
+            raise ValueError(f"music_file is required when music_mode is '{self.music_mode}'")
 
 
 class StageRunOut(BaseModel):

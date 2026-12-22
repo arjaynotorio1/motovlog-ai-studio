@@ -64,8 +64,11 @@ def _create_job_internal(db: Session, project_id: str, job_type: str, options: d
             raise error(409, "timeline_unavailable", str(exc))
     else:
         opts = json.loads(options_json)
-        if opts.get("music_path") and not Path(opts["music_path"]).is_file():
-            raise error(400, "music_missing", f"music file not found: {opts['music_path']}")
+        mf = opts.get("music_file")
+        if mf:
+            from ..editor import service as plan_service
+            if mf not in plan_service.music_list(project):
+                raise error(400, "music_missing", f"music file not found in AUDIO/music: {mf}")
         has_media = db.scalars(
             select(MediaAsset).where(MediaAsset.project_id == project.id).limit(1)
         ).first()

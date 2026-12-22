@@ -147,7 +147,7 @@ def test_music_upload_and_licensed_e2e(client, fixture_clip):
         f"/api/projects/{project['id']}/jobs",
         json={"job_type": "fast_reel", "options": {
             "duration_s": 6, "pace": "fast", "music_mode": "licensed",
-            "music_path": music["managed_path"],
+            "music_file": music["filename"],
         }},
     )
     assert r.status_code == 202, r.text
