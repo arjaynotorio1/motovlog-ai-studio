@@ -167,3 +167,61 @@ def test_generate_caption_requires_provider(client, fixture_clip, monkeypatch):
     r = client.post(f"/api/projects/{project_id}/generate-caption", json={})
     assert r.status_code == 409
     assert r.json()["error"]["code"] == "no_provider"
+
+def test_chat_provider_selection(client, fixture_clip, fake_provider, monkeypatch):
+    base, _ = fake_provider
+    monkeypatch.setattr(secrets, "SERVICE", "MotovlogAIStudioTestSel")
+    for pid_ in ("zai_glm", "openai"):
+        secrets.delete_secret(pid_)
+    project_id = _setup_project(client, fixture_clip)
+
+    r = client.put(
+        "/api/settings/providers/zai_glm",
+        json={"base_url": base, "model": "chat-model", "enabled": True, "api_key": "good-key-123456"},
+    )
+    assert r.status_code == 200, r.text
+    r = client.put(
+        "/api/settings/providers/openai",
+        json={"base_url": base, "model": "echo-model", "enabled": True, "api_key": "good-key-123456"},
+    )
+    assert r.status_code == 200, r.text
+
+    plan = json.dumps({
+        "reply": "zai plan",
+        "question": None,
+        "action": {"type": "qc_check", "target": "latest_final"},
+    })
+    r = client.post(
+        f"/api/projects/{project_id}/chat",
+        json={"message": f"PLAN: {plan}", "provider_id": "zai_glm"},
+    )
+    assert r.status_code == 200, r.text
+    msg = r.json()
+    assert msg["actions"] and msg["actions"][0]["type"] == "qc_check"
+
+    r = client.post(
+        f"/api/projects/{project_id}/chat",
+        json={"message": f"PLAN: {plan}", "provider_id": "openai"},
+    )
+    assert r.status_code == 200, r.text
+    msg2 = r.json()
+    assert msg2["content"].strip() == "ok"
+    assert msg2["actions"] == []
+    assert any("not valid JSON" in w for w in msg2["warnings"])
+
+    r = client.post(
+        f"/api/projects/{project_id}/chat",
+        json={"message": "hi", "provider_id": "anthropic"},
+    )
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "provider_not_ready"
+
+    r = client.post(
+        f"/api/projects/{project_id}/chat",
+        json={"message": "hi", "provider_id": "does_not_exist"},
+    )
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "unknown_provider"
+
+    secrets.delete_secret("zai_glm")
+    secrets.delete_secret("openai")

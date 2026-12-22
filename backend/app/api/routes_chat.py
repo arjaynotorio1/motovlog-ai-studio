@@ -42,9 +42,22 @@ Rules:
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
+    provider_id: str | None = Field(default=None, max_length=64)
 
 
-def _resolve_provider(db: Session):
+def _resolve_provider(db: Session, provider_id: str | None = None):
+    if provider_id:
+        defn = registry.get_def(provider_id)
+        if defn is None:
+            raise error(404, "unknown_provider", f"provider '{provider_id}' is not supported")
+        row = db.get(ProviderConfig, provider_id)
+        key = secrets.get_secret(provider_id)
+        if row is None or not row.enabled or not key:
+            raise error(
+                409, "provider_not_ready",
+                f"{defn.display} is not ready: enable it and store an API key in Settings first.",
+            )
+        return defn, row, key
     rows = db.scalars(select(ProviderConfig).where(ProviderConfig.enabled == 1)).all()
     for row in rows:
         defn = registry.get_def(row.provider_id)
@@ -152,7 +165,7 @@ def _parse_model_output(text: str) -> tuple[str, str | None, dict | None, list[s
 @router.post("/projects/{project_id}/chat")
 def chat(project_id: str, body: ChatRequest, db: Session = Depends(get_db)):
     project = get_project_or_404(project_id, db)
-    defn, row, key = _resolve_provider(db)
+    defn, row, key = _resolve_provider(db, body.provider_id)
     if defn is None:
         raise error(
             409, "no_provider",

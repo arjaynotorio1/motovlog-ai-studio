@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-22 — Providers: DeepSeek + OpenCode Console; per-chat provider selector in Agent Box
+
+**Added**
+- Provider registry: `deepseek` (OpenAI-compatible, `https://api.deepseek.com`, model `deepseek-flash`) and `opencode` (OpenCode Console, `https://opencode.ai/inference/openai/v1`, model `glm-5.3-flash`) — endpoints verified against `api-docs.deepseek.com` and `opencode.ai/docs/zen` before adding. Both appear in Settings with the existing test/masking flow.
+- Chat API accepts an optional `provider_id` (`POST /projects/{id}/chat`); invalid/not-ready selections return `404 unknown_provider` / `409 provider_not_ready`.
+- Agent Box: **Provider** dropdown listing enabled providers with a stored key, persisted per browser (`studio.agent.provider`); selected provider + model shown and used for Director chat messages.
+
+**Not added (reported gap):** Cursor — no standalone chat/inference API exists (Cursor's API/SDKs are agent-shaped: "not a standalone model-inference or chat-completions API"). Cursor is a code editor that can consume other providers; it cannot serve as one for this app.
+
+**Verified**
+- `pytest backend/tests` → **54 passed** (new `test_chat_provider_selection` proves selection routing + error codes; test_m3 provider set updated).
+- `npm run build` → clean.
+- Live: provider list via API shows all 5; dummy-key tests: DeepSeek → HTTP 401 ("Authentication Fails…"), OpenCode → HTTP 401 ("Invalid credential").
+- Screenshots refreshed in `external_docs/screenshots-ai-vid/` (workspace shows the Agent Box Provider dropdown).
+
 ## 2026-12-22 — AI-VID Phase F: polish & regression
 
 **Changed (frontend only)**

@@ -56,6 +56,34 @@ PROVIDERS: dict[str, ProviderDef] = {
                 "Anthropic Messages protocol (x-api-key + anthropic-version headers).",
             ],
         ),
+        ProviderDef(
+            id="deepseek",
+            display="DeepSeek",
+            protocol=PROTOCOL_OPENAI_CHAT,
+            default_base_url="https://api.deepseek.com",
+            default_model="deepseek-flash",
+            key_url="https://platform.deepseek.com/api_keys",
+            notes=[
+                "DeepSeek API is OpenAI-compatible; base URL https://api.deepseek.com.",
+                "Models: deepseek-flash, deepseek-v4-pro.",
+                "Verified against api-docs.deepseek.com on 2026-12-22.",
+            ],
+        ),
+        ProviderDef(
+            id="opencode",
+            display="OpenCode Console",
+            protocol=PROTOCOL_OPENAI_CHAT,
+            default_base_url="https://opencode.ai/inference/openai/v1",
+            default_model="glm-5.3-flash",
+            key_url="https://opencode.ai/console",
+            notes=[
+                "OpenCode Console models via an API key from https://opencode.ai/console (pay-as-you-go credits or Go plan).",
+                "OpenAI-compatible base URL https://opencode.ai/inference/openai/v1 (chat completions). Anthropic and "
+                "Responses protocols are also available on other paths.",
+                "Free-tier chat models require the OpenCode client; paid models and Go work from other clients.",
+                "Verified against opencode.ai/docs/zen on 2026-12-22.",
+            ],
+        ),
     ]
 }
 

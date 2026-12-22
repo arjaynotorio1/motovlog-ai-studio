@@ -157,8 +157,9 @@ Errors are classified (`unreachable | timeout | http_401 | http_403 | http_404 |
 Drafts a caption using the enabled AI provider (one short request). Returns `{ title, description, hashtags: [...] }` — nothing is stored; the draft is meant to prefill the publish form for user review/editing. Hashtags are sanitized (`#`, lowercase, underscores; deduplicated; max 8). `409 no_provider` if no provider is enabled; `502 provider_error` if the model reply is unusable (the reply parser tolerates fences and surrounding prose).
 
 ### `POST /api/projects/{project_id}/chat`
-`{ "message": string }` → assistant message:
+`{ "message": string, "provider_id"?: string }` → assistant message:
 `{ id, role: "assistant", content, actions: [{type, options?, target?}], question, status, warnings, created_at }`.
+`provider_id` (optional) selects a specific enabled provider with a stored key (the Agent Box dropdown sends it); when omitted the first enabled provider with a key is used. Unknown id → `404 unknown_provider`; provider not enabled / no key → `409 provider_not_ready`.
 Only `create_fast_job` and `qc_check` actions exist; they are validated before being shown. Invalid model output appears in `warnings` with empty `actions`. Requires an enabled provider with a stored key (`409 no_provider`); provider failures surface as `502 provider_error`.
 
 ### `GET /api/projects/{project_id}/chat`

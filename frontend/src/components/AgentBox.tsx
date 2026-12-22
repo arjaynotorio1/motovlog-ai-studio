@@ -25,6 +25,8 @@ const STAGE_LABELS: Record<string, string> = {
   validate_qc: 'validate QC',
 }
 
+const STORAGE_KEY = 'studio.agent.provider'
+
 interface Props {
   projectId: string
   activeJob: Job | null
@@ -56,6 +58,13 @@ export default function AgentBox({
   onShowLog,
 }: Props) {
   const [providers, setProviders] = useState<Provider[] | null>(null)
+  const [selectedId, setSelectedId] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(STORAGE_KEY) ?? ''
+    } catch {
+      return ''
+    }
+  })
 
   useEffect(() => {
     let stopped = false
@@ -75,7 +84,26 @@ export default function AgentBox({
     }
   }, [projectId])
 
-  const configured = providers?.find((p) => p.enabled && p.api_key_set) ?? null
+  const usable = (providers ?? []).filter((p) => p.enabled && p.api_key_set)
+  const selected = usable.find((p) => p.id === selectedId) ?? usable[0] ?? null
+
+  useEffect(() => {
+    if (providers === null || usable.length === 0) return
+    if (!usable.some((p) => p.id === selectedId)) {
+      setSelectedId(usable[0].id)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [providers, selectedId])
+
+  function pickProvider(id: string) {
+    setSelectedId(id)
+    try {
+      window.localStorage.setItem(STORAGE_KEY, id)
+    } catch {
+      /* storage unavailable */
+    }
+  }
+
   const taskJob = activeJob ?? latestJob ?? null
 
   let gate: { text: string; tone: 'ok' | 'warn' | 'bad' | 'muted' }
@@ -107,16 +135,32 @@ export default function AgentBox({
       <div className="agent-identity">
         <div className="agent-id-row">
           <span className="agent-name">AI Director</span>
-          <span className={`agent-state ${configured ? 'ok' : 'warn'}`}>
-            <span className={`dot ${configured ? 'dot-ok' : ''}`} />
-            {configured ? 'Configured' : 'Not configured'}
+          <span className={`agent-state ${selected ? 'ok' : 'warn'}`}>
+            <span className={`dot ${selected ? 'dot-ok' : ''}`} />
+            {selected ? 'Configured' : 'Not configured'}
           </span>
         </div>
+        {usable.length > 0 && (
+          <label className="agent-provider-pick">
+            <span className="agent-label">Provider</span>
+            <select
+              aria-label="Provider for the Director chat"
+              value={selected?.id ?? ''}
+              onChange={(e) => pickProvider(e.target.value)}
+            >
+              {usable.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.display} · {p.model}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="agent-id-sub muted small">
           {providers === null
             ? 'Checking provider configuration…'
-            : configured
-              ? `${configured.display} · ${configured.model} — it proposes actions; you confirm each one.`
+            : selected
+              ? `${selected.display} · ${selected.model} — it proposes actions; you confirm each one.`
               : 'No enabled provider with a stored key. Add one in Settings to enable the Director chat.'}
         </div>
       </div>
@@ -169,7 +213,7 @@ export default function AgentBox({
       </div>
 
       <div className="agent-chat">
-        <ChatPanel projectId={projectId} onJobCreated={onJobCreated} />
+        <ChatPanel projectId={projectId} onJobCreated={onJobCreated} providerId={selected?.id ?? null} />
       </div>
     </aside>
   )

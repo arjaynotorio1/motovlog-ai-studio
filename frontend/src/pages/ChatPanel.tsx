@@ -16,7 +16,15 @@ function describeAction(a: { type: string; options?: Record<string, unknown> }):
   return ACTION_LABELS[a.type] ?? a.type
 }
 
-export default function ChatPanel({ projectId, onJobCreated }: { projectId: string; onJobCreated: () => void }) {
+export default function ChatPanel({
+  projectId,
+  onJobCreated,
+  providerId,
+}: {
+  projectId: string
+  onJobCreated: () => void
+  providerId?: string | null
+}) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
@@ -51,7 +59,7 @@ export default function ChatPanel({ projectId, onJobCreated }: { projectId: stri
     setMessages((prev) => [...prev, optimistic])
     setInput('')
     try {
-      const reply = await api.chat(projectId, optimistic.content)
+      const reply = await api.chat(projectId, optimistic.content, providerId)
       setMessages((prev) => [...prev.filter((m) => m.id !== optimistic.id), reply])
     } catch (e: any) {
       setMessages((prev) => prev.filter((m) => m.id !== optimistic.id))

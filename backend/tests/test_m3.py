@@ -65,7 +65,7 @@ def test_settings_masking_roundtrip(client, monkeypatch):
     assert r.status_code == 200
     listing = r.json()
     providers = {p["id"]: p for p in listing["providers"]}
-    assert set(providers) == {"zai_glm", "openai", "anthropic"}
+    assert set(providers) == {"zai_glm", "openai", "anthropic", "deepseek", "opencode"}
     assert providers["zai_glm"]["api_key_set"] is False
     assert "secret_backend" in listing and "WinVault" in listing["secret_backend"]
 

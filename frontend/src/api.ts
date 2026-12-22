@@ -246,8 +246,11 @@ export const api = {
     request<Provider & { key_removed: boolean }>(`/api/settings/providers/${id}/key`, { method: 'DELETE' }),
   testProvider: (id: string, body: { api_key?: string; timeout?: number }) =>
     request<ProviderTestResult>(`/api/settings/providers/${id}/test`, { method: 'POST', body: JSON.stringify(body) }),
-  chat: (projectId: string, message: string) =>
-    request<ChatMessage>(`/api/projects/${projectId}/chat`, { method: 'POST', body: JSON.stringify({ message }) }),
+  chat: (projectId: string, message: string, providerId?: string | null) =>
+    request<ChatMessage>(`/api/projects/${projectId}/chat`, {
+      method: 'POST',
+      body: JSON.stringify(providerId ? { message, provider_id: providerId } : { message }),
+    }),
   chatHistory: (projectId: string) =>
     request<{ messages: ChatMessage[] }>(`/api/projects/${projectId}/chat`),
   executeChatActions: (messageId: string) =>

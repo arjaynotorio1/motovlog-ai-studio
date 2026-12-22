@@ -914,6 +914,9 @@ td { padding: 6px 8px; border-bottom: 1px solid var(--border); }
 .agent-identity { padding: 12px 14px 4px; }
 .agent-id-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .agent-name { font-weight: 700; font-size: var(--font-md); }
+.agent-provider-pick { display: flex; align-items: center; gap: var(--space-2); margin: 8px 0 6px; }
+.agent-provider-pick .agent-label { margin-bottom: 0; }
+.agent-provider-pick select { flex: 1 1 auto; min-width: 0; padding: 5px 8px; font-size: var(--font-sm); }
 .agent-state { display: inline-flex; align-items: center; gap: 5px; font-size: var(--font-xs); color: var(--muted); }
 .agent-state.ok { color: var(--ok); }
 .agent-state.warn { color: var(--warn); }
