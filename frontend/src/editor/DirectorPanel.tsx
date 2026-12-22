@@ -91,6 +91,8 @@ function describeAction(a: ChatAction): string {
       return 'Redo timeline edit'
     case 'copy_aspect':
       return `Copy ${a.from} timeline to ${a.to}`
+    case 'set_active_aspect':
+      return `Switch active edit variant to ${a.aspect}`
     case 'cancel_job':
       return `Cancel job ${shortId(a.job_id)}`
     case 'retry_job':
@@ -248,6 +250,9 @@ export default function DirectorPanel({
   onUndo,
   onJobCreated,
   onProjectDeleted,
+  collapsed = false,
+  onToggleCollapse,
+  initialMessage = '',
 }: {
   projectId: string
   cursor: number
@@ -256,6 +261,9 @@ export default function DirectorPanel({
   onUndo: () => void
   onJobCreated: () => void
   onProjectDeleted: () => void
+  collapsed?: boolean
+  onToggleCollapse?: () => void
+  initialMessage?: string
 }) {
   const [providers, setProviders] = useState<Provider[] | null>(null)
   const [selectedId, setSelectedId] = useState<string>(() => {
@@ -273,6 +281,10 @@ export default function DirectorPanel({
   const jobStateRef = useRef<Record<string, Job>>({})
   const boxRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    if (initialMessage) setInput((prev) => prev || initialMessage)
+  }, [initialMessage])
 
   useEffect(() => {
     let alive = true
@@ -501,6 +513,17 @@ export default function DirectorPanel({
     'Add a title intro',
   ]
 
+  if (collapsed) {
+    return (
+      <aside className="nle-right collapsed" aria-label="AI Director chat (collapsed)">
+        <button type="button" className="nle-director-collapsed-btn" onClick={onToggleCollapse} title="Expand AI Director" aria-label="Expand AI Director">
+          <RobotBadge small />
+          <span>AI</span>
+        </button>
+      </aside>
+    )
+  }
+
   return (
     <aside className="nle-right" aria-label="AI Director chat">
       <div className="nle-chat-head">
@@ -510,13 +533,16 @@ export default function DirectorPanel({
           <span className={`dot ${selected ? 'dot-ok' : ''}`} />
           {selected ? 'Online' : 'Offline'}
         </span>
+        {onToggleCollapse && (
+          <button type="button" className="nle-icon-btn nle-chat-collapse" onClick={onToggleCollapse} title="Collapse AI Director" aria-label="Collapse AI Director">›</button>
+        )}
       </div>
 
       <div className="nle-director-card">
         <RobotBadge />
         <div className="nle-director-main">
-          <span className="nle-director-name">AI Director</span>
-          <span className="nle-muted nle-tiny">Reads logs, QC and renders; edits the timeline</span>
+          <span className="nle-director-name">AI Director{selected?.model ? ` ? ${selected.model}` : ''}</span>
+          <span className="nle-muted nle-tiny">{selected?.display ? `${selected.display} | ` : ''}Reads logs, QC and renders; edits the timeline</span>
         </div>
         {usable.length > 1 ? (
           <select

@@ -79,6 +79,7 @@ function LayerVideo({
   framing,
   scale,
   opacity,
+  playbackRate = 1,
 }: {
   src: string | undefined
   clip: MediaClip | null
@@ -87,6 +88,7 @@ function LayerVideo({
   framing: Framing
   scale: number
   opacity: number
+  playbackRate?: number
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const timeRef = useRef(time)
@@ -95,7 +97,7 @@ function LayerVideo({
   useEffect(() => {
     const v = videoRef.current
     if (!v || !clip || !src) return
-    const target = clip.in_s + (timeRef.current - clip.timeline_start_s)
+    const target = clip.in_s + (timeRef.current - clip.timeline_start_s) * (clip.speed || 1)
     if (v.readyState >= 1) {
       const maxT = Number.isFinite(v.duration) && v.duration > 0 ? v.duration - 0.02 : target
       const clamped = Math.max(0, Math.min(target, maxT))
@@ -112,12 +114,13 @@ function LayerVideo({
   useEffect(() => {
     const v = videoRef.current
     if (!v || !clip || !src) return
+    v.playbackRate = Math.max(0.25, Math.min(4, (playbackRate || 1) * (clip?.speed || 1)))
     if (playing) {
       v.play().catch(() => {})
     } else {
       v.pause()
     }
-  }, [playing, clip?.id, src])
+  }, [playing, clip?.id, src, playbackRate])
 
   useEffect(() => {
     return () => {
@@ -166,7 +169,7 @@ function LayerVideo({
         onLoadedMetadata={() => {
           const v = videoRef.current
           if (!v || !clip || !src) return
-          const target = clip.in_s + (timeRef.current - clip.timeline_start_s)
+          const target = clip.in_s + (timeRef.current - clip.timeline_start_s) * (clip.speed || 1)
           const maxT = Number.isFinite(v.duration) && v.duration > 0 ? v.duration - 0.02 : target
           try {
             v.currentTime = Math.max(0, Math.min(target, maxT))
@@ -188,6 +191,8 @@ function LayerAudio({
   time,
   playing,
   volume,
+  playbackRate = 1,
+  speed = 1,
 }: {
   src: string | undefined
   clipStart: number
@@ -195,6 +200,8 @@ function LayerAudio({
   time: number
   playing: boolean
   volume: number
+  playbackRate?: number
+  speed?: number
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const timeRef = useRef(time)
@@ -208,7 +215,7 @@ function LayerAudio({
       a.pause()
       return
     }
-    const target = inS + (timeRef.current - clipStart)
+    const target = inS + (timeRef.current - clipStart) * speed
     if (a.readyState >= 1) {
       const maxT = Number.isFinite(a.duration) && a.duration > 0 ? a.duration - 0.02 : target
       const clamped = Math.max(0, Math.min(target, maxT))
@@ -225,9 +232,10 @@ function LayerAudio({
   useEffect(() => {
     const a = audioRef.current
     if (!a) return
+    a.playbackRate = Math.max(0.25, Math.min(4, (playbackRate || 1) * (speed || 1)))
     if (playing && hasClip) a.play().catch(() => {})
     else a.pause()
-  }, [playing, src, hasClip])
+  }, [playing, src, hasClip, playbackRate, speed])
 
   useEffect(() => {
     const a = audioRef.current
@@ -249,7 +257,7 @@ function LayerAudio({
       onLoadedMetadata={() => {
         const a = audioRef.current
         if (!a || !hasClip) return
-        const target = inS + (timeRef.current - clipStart)
+        const target = inS + (timeRef.current - clipStart) * speed
         const maxT = Number.isFinite(a.duration) && a.duration > 0 ? a.duration - 0.02 : target
         try {
           a.currentTime = Math.max(0, Math.min(target, maxT))
@@ -337,6 +345,8 @@ export default function PreviewStage({
   doc,
   time,
   playing,
+  playbackRate = 1,
+  onPlaybackRateChange,
   onSeek,
   onTogglePlay,
   onFramingCommit,
@@ -346,6 +356,8 @@ export default function PreviewStage({
   doc: PlanDoc
   time: number
   playing: boolean
+  playbackRate?: number
+  onPlaybackRateChange?: (rate: number) => void
   onSeek: (t: number) => void
   onTogglePlay: () => void
   onFramingCommit: (patch: Partial<Framing>) => void
@@ -362,6 +374,32 @@ export default function PreviewStage({
     }
   })
   const [framingOpen, setFramingOpen] = useState(false)
+  const [muted, setMuted] = useState(false)
+  const [showGuides, setShowGuides] = useState(false)
+  const effectiveVol = muted ? 0 : masterVol
+  const fps = doc.fps || 30
+  const stepFrame = (dir: -1 | 1) => onSeek(Math.max(0, Math.min(duration, time + dir / fps)))
+  const snapshot = () => {
+    const v = document.querySelector('.nle-stage video') as HTMLVideoElement | null
+    if (!v || !v.videoWidth) return
+    const canvas = document.createElement('canvas')
+    canvas.width = v.videoWidth
+    canvas.height = v.videoHeight
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    try {
+      ctx.drawImage(v, 0, 0, canvas.width, canvas.height)
+      canvas.toBlob((blob) => {
+        if (!blob) return
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `snapshot_${Math.round(time * 100) / 100}.png`
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
+      }, 'image/png')
+    } catch { /* video not ready */ }
+  }
   const scale = size.w / doc.width
 
   useEffect(() => {
@@ -458,8 +496,10 @@ export default function PreviewStage({
     if (playbackBlocked && playing) onTogglePlay()
   }, [playbackBlocked, playing, onTogglePlay])
 
+  const anySolo = tracks.some((t) => !!t.solo && !t.hidden && !t.muted)
+  const audible = (t: Track) => !t.muted && (!anySolo || !!t.solo)
   const cameraAudible = tracks.some(
-    (t) => t.kind === 'audio_camera' && !t.muted && !t.hidden && activeClip(t, time) !== null,
+    (t) => t.kind === 'audio_camera' && audible(t) && !t.hidden && activeClip(t, time) !== null,
   )
 
   const cuts = useMemo(() => cutPoints(doc), [doc])
@@ -529,6 +569,7 @@ export default function PreviewStage({
                   framing={doc.framing}
                   scale={scale}
                   opacity={trk.opacity}
+                  playbackRate={playbackRate}
                 />
               )
             })}
@@ -537,12 +578,22 @@ export default function PreviewStage({
             const opacity =
               track.opacity *
               fadeFactor(clip.timeline_start_s, clip.duration_s, time, clip.fade_in_s, clip.fade_out_s)
+            const align = st.align || 'center'
             const pos: React.CSSProperties =
               st.position === 'top'
                 ? { top: '9%' }
                 : st.position === 'bottom'
                   ? { bottom: '11%' }
-                  : { top: '50%', transform: 'translate(-50%, -50%)' }
+                  : { top: '50%', transform: 'translateY(-50%)' }
+            if (align === 'left') {
+              pos.left = '6%'
+              if (st.position === 'center') pos.top = '50%'
+            } else if (align === 'right') {
+              pos.right = '6%'
+            } else {
+              pos.left = '50%'
+              if (st.position === 'center') pos.transform = 'translate(-50%, -50%)'
+            }
             return (
               <div
                 key={clip.id}
@@ -553,13 +604,22 @@ export default function PreviewStage({
                   color: st.color,
                   background: hexToRgba(st.background, st.background_opacity),
                   fontWeight: st.bold ? 800 : 500,
-                  opacity,
+                  opacity: st.animation === 'none' ? 1 : opacity,
+                  textAlign: align,
+                  fontFamily: st.font === 'serif' ? 'Georgia, serif' : st.font === 'mono' ? 'Consolas, monospace' : 'inherit',
                 }}
               >
                 {clip.text}
               </div>
             )
           })}
+          {showGuides && (
+            <div className="nle-safe-guides" aria-hidden="true">
+              <div className="nle-safe-box" />
+              <div className="nle-guide-v" />
+              <div className="nle-guide-h" />
+            </div>
+          )}
           {size.w === 0 && null}
         </div>
         {missingActive ? (
@@ -619,8 +679,10 @@ export default function PreviewStage({
                 clipStart={clip?.timeline_start_s ?? 0}
                 inS={clip?.in_s ?? 0}
                 time={time}
-                playing={playing && !trk.muted}
-                volume={trk.muted || !clip ? 0 : trk.volume * clip.volume * fade * masterVol}
+                playing={playing && audible(trk)}
+                volume={!audible(trk) || !clip ? 0 : trk.volume * clip.volume * fade * effectiveVol}
+                playbackRate={playbackRate}
+                speed={clip?.speed || 1}
               />
             )
           }
@@ -638,8 +700,10 @@ export default function PreviewStage({
                 clipStart={clip?.timeline_start_s ?? 0}
                 inS={clip?.in_s ?? 0}
                 time={time}
-                playing={playing && !trk.muted}
-                volume={trk.muted || !clip ? 0 : trk.volume * clip.volume * fade * duck * masterVol}
+                playing={playing && audible(trk)}
+                volume={!audible(trk) || !clip ? 0 : trk.volume * clip.volume * fade * duck * effectiveVol}
+                playbackRate={playbackRate}
+                speed={clip?.speed || 1}
               />
             )
           }
@@ -663,6 +727,8 @@ export default function PreviewStage({
             {fmtClock(time)} <span className="nle-muted">/ {fmtClock(duration)}</span>
           </span>
           <div className="nle-transport-center">
+            <button type="button" className="nle-icon-btn" onClick={() => onSeek(0)} aria-label="Go to start" title="Start"><svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M4 4h2v12H4zM6 10l9-6v12z" /></svg></button>
+            <button type="button" className="nle-icon-btn" onClick={() => stepFrame(-1)} aria-label="Previous frame" title="Previous frame"><svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M5 4h2v12H5zM15 4v12L8 10z" /></svg></button>
             <button type="button" className="nle-icon-btn" onClick={() => jump(-1)} aria-label="Previous cut" title="Previous cut">
               <svg viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M4 4h2v12H4zM16 4v12l-9-6z" /></svg>
             </button>
@@ -683,8 +749,16 @@ export default function PreviewStage({
             <button type="button" className="nle-icon-btn" onClick={() => jump(1)} aria-label="Next cut" title="Next cut">
               <svg viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M14 4h2v12h-2zM4 4v12l9-6z" /></svg>
             </button>
+            <button type="button" className="nle-icon-btn" onClick={() => stepFrame(1)} aria-label="Next frame" title="Next frame"><svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M13 4h2v12h-2zM5 4v12l7-6z" /></svg></button>
+            <button type="button" className="nle-icon-btn" onClick={() => onSeek(duration)} aria-label="Go to end" title="End"><svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M14 4h2v12h-2zM5 4v12l9-6z" /></svg></button>
           </div>
           <div className="nle-transport-right">
+            <select className="nle-speed-select" aria-label="Playback speed" value={playbackRate} onChange={(e) => onPlaybackRateChange?.(Number(e.target.value))} title="Playback speed">
+              {[0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => <option key={r} value={r}>{r}x</option>)}
+            </select>
+            <button type="button" className={`nle-icon-btn ${showGuides ? 'active' : ''}`} onClick={() => setShowGuides((v) => !v)} title="Safe margins and center guides" aria-label="Toggle safe-area guides">#</button>
+            <button type="button" className="nle-icon-btn" onClick={snapshot} title="Snapshot current frame" aria-label="Snapshot current frame">S</button>
+            <button type="button" className={`nle-icon-btn ${muted ? 'active' : ''}`} onClick={() => setMuted((v) => !v)} title={muted ? 'Unmute preview' : 'Mute preview'} aria-label={muted ? 'Unmute preview' : 'Mute preview'}>{muted ? 'M' : 'V'}</button>
             <button
               type="button"
               className={`nle-icon-btn ${framingOpen ? 'active' : ''}`}

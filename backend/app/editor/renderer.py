@@ -27,6 +27,10 @@ FONT_REGULAR_CANDIDATES = (
     r"C:\Windows\Fonts\segoeui.ttf",
     r"C:\Windows\Fonts\arial.ttf",
 )
+FONT_SERIF_BOLD = (r"C:\Windows\Fonts\georgiab.ttf", r"C:\Windows\Fonts\timesbd.ttf")
+FONT_SERIF_REGULAR = (r"C:\Windows\Fonts\georgia.ttf", r"C:\Windows\Fonts\times.ttf")
+FONT_MONO_BOLD = (r"C:\Windows\Fonts\consolab.ttf", r"C:\Windows\Fonts\courbd.ttf")
+FONT_MONO_REGULAR = (r"C:\Windows\Fonts\consola.ttf", r"C:\Windows\Fonts\cour.ttf")
 
 
 class RenderError(RuntimeError):
@@ -41,8 +45,13 @@ def _ffprobe() -> str:
     return shutil.which("ffprobe") or "ffprobe"
 
 
-def _font(bold: bool) -> str:
-    cands = FONT_CANDIDATES if bold else FONT_REGULAR_CANDIDATES
+def _font(bold: bool, family: str = "sans") -> str:
+    if family == "serif":
+        cands = FONT_SERIF_BOLD if bold else FONT_SERIF_REGULAR
+    elif family == "mono":
+        cands = FONT_MONO_BOLD if bold else FONT_MONO_REGULAR
+    else:
+        cands = FONT_CANDIDATES if bold else FONT_REGULAR_CANDIDATES
     for c in cands:
         if os.path.isfile(c):
             return c
@@ -75,6 +84,10 @@ def _effects_chain(clip) -> list[str]:
                 out.append(f"gblur=sigma={_fmt(v)}")
         elif fx.type == "vignette":
             out.append("vignette")
+        elif fx.type == "temperature" and abs(v) > 0.001:
+            out.append(f"colorbalance=rs={_fmt(v * 0.4)}:bs={_fmt(-v * 0.4)}")
+        elif fx.type == "sharpen" and v > 0.01:
+            out.append(f"unsharp=5:5:{_fmt(v)}:5:5:0")
     return (["eq=" + ":".join(eq)] if eq else []) + out
 
 
@@ -96,10 +109,30 @@ def _framing_chain(doc: PlanDoc) -> str:
     )
 
 
+def _atempo_chain(speed: float) -> list[str]:
+    if abs(speed - 1.0) < 0.001:
+        return []
+    out = []
+    rem = speed
+    while rem > 2.0:
+        out.append("atempo=2.0")
+        rem /= 2.0
+    while rem < 0.5:
+        out.append("atempo=0.5")
+        rem /= 0.5
+    out.append(f"atempo={_fmt(rem)}")
+    return out
+
+
 def _visual_clip_chain(idx: int, clip, trk, doc: PlanDoc, kind: str) -> str:
     W, H = doc.width, doc.height
     start, dur, in_s = clip.timeline_start_s, clip.duration_s, clip.in_s
-    parts = [f"trim=start={_fmt(in_s)}:end={_fmt(in_s + dur)}", "setpts=PTS-STARTPTS"]
+    speed = float(getattr(clip, "speed", 1.0) or 1.0)
+    src_dur = dur * speed
+    if abs(speed - 1.0) > 0.001:
+        parts = [f"trim=start={_fmt(in_s)}:end={_fmt(in_s + src_dur)}", f"setpts=(PTS-STARTPTS)/{_fmt(speed)}"]
+    else:
+        parts = [f"trim=start={_fmt(in_s)}:end={_fmt(in_s + dur)}", "setpts=PTS-STARTPTS"]
     if kind == "video":
         parts.append(_framing_chain(doc))
     else:
@@ -130,19 +163,28 @@ def _title_chain(label: str, clip, doc: PlanDoc, work_dir: Path, idx: int) -> st
         y = "h*0.80"
     else:
         y = "(h-text_h)/2"
+    align = getattr(st, "align", "center")
+    if align == "left":
+        x_expr = "w*0.06"
+    elif align == "right":
+        x_expr = "w-w*0.06-text_w"
+    else:
+        x_expr = "(w-text_w)/2"
     opts = [
-        f"fontfile='{_esc(_font(st.bold))}'",
+        f"fontfile='{_esc(_font(st.bold, getattr(st, 'font', 'sans')))}'",
         f"textfile='{_esc(str(text_file))}'",
         f"fontsize={st.size_px}",
         f"fontcolor={st.color}",
         "box=1",
         f"boxcolor={st.background}@{_fmt(st.background_opacity)}",
         "boxborderw=18",
-        "x=(w-text_w)/2",
+        f"x={x_expr}",
         f"y='{y}'",
         f"enable='between(t,{_fmt(clip.timeline_start_s)},{_fmt(clip.timeline_start_s + clip.duration_s)})'",
     ]
     fi, fo = clip.fade_in_s, clip.fade_out_s
+    if getattr(st, "animation", "fade") == "none":
+        fi, fo = 0.0, 0.0
     if fi > 0.01 or fo > 0.01:
         s = clip.timeline_start_s
         e = clip.timeline_start_s + clip.duration_s
@@ -232,9 +274,11 @@ def build_render(
                     if path is None:
                         raise RenderError(f"asset missing for audio clip '{clip.id}'")
                     i = add_input(path)
+                    speed = float(getattr(clip, "speed", 1.0) or 1.0)
                     parts = [
-                        f"[{i}:a]atrim=start={_fmt(clip.in_s)}:end={_fmt(clip.in_s + clip.duration_s)}",
+                        f"[{i}:a]atrim=start={_fmt(clip.in_s)}:end={_fmt(clip.in_s + clip.duration_s * speed)}",
                         "asetpts=PTS-STARTPTS",
+                    ] + _atempo_chain(speed) + [
                         f"volume={_fmt(clip_audio_gain(trk, clip))}",
                     ]
                     if clip.fade_in_s > 0.01:
@@ -250,9 +294,11 @@ def build_render(
                     if path is None:
                         raise RenderError(f"music file missing: {clip.file}")
                     i = add_input(path)
+                    speed = float(getattr(clip, "speed", 1.0) or 1.0)
                     parts = [
-                        f"[{i}:a]atrim=start={_fmt(clip.in_s)}:end={_fmt(clip.in_s + clip.duration_s)}",
+                        f"[{i}:a]atrim=start={_fmt(clip.in_s)}:end={_fmt(clip.in_s + clip.duration_s * speed)}",
                         "asetpts=PTS-STARTPTS",
+                    ] + _atempo_chain(speed) + [
                         f"volume={_fmt(clip_audio_gain(trk, clip))}",
                     ]
                     if clip.fade_in_s > 0.01:

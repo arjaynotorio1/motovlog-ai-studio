@@ -12,7 +12,7 @@ import {
 } from '../lib/aggregate'
 import type { ProjectBundle } from '../lib/aggregate'
 
-type SortKey = 'updated' | 'name'
+type SortKey = 'updated' | 'name' | 'created'
 type ViewMode = 'grid' | 'list'
 
 function matchQuery(b: ProjectBundle, q: string): boolean {
@@ -34,6 +34,7 @@ export default function ProjectsPage() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [showCreate, setShowCreate] = useState(params.get('new') === '1')
+  const [starterLinkHint, setStarterLinkHint] = useState(params.get('link') === '1')
   const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string; root: string } | null>(null)
   const [deleteFiles, setDeleteFiles] = useState(true)
   const [deleting, setDeleting] = useState(false)
@@ -41,9 +42,13 @@ export default function ProjectsPage() {
   const [name, setName] = useState('')
   const [platform, setPlatform] = useState('instagram_reels')
   const [duration, setDuration] = useState(45)
+  const [aspect, setAspect] = useState<'9:16' | '16:9'>('9:16')
+  const [fps, setFps] = useState(30)
+  const [dataRoot, setDataRoot] = useState('')
+  const [starterMedia, setStarterMedia] = useState('')
 
   const [search, setSearch] = useState('')
-  const [stateFilter, setStateFilter] = useState('all')
+  const [stateFilter, setStateFilter] = useState(params.get('state') || 'all')
   const [sortKey, setSortKey] = useState<SortKey>('updated')
   const [view, setView] = useState<ViewMode>('grid')
 
@@ -65,9 +70,15 @@ export default function ProjectsPage() {
     if (!name.trim()) return
     setBusy(true)
     try {
-      await api.createProject({ name: name.trim(), platform, duration_s: duration })
+      await api.createProject({
+        name: name.trim(), platform, duration_s: duration, aspect, fps,
+        data_root: dataRoot.trim() || null, starter_media_path: starterMedia.trim() || null,
+      })
       setName('')
+      setDataRoot('')
+      setStarterMedia('')
       setShowCreate(false)
+      setStarterLinkHint(false)
       await refresh()
     } catch (e: any) {
       setError(e.message)
@@ -97,8 +108,39 @@ export default function ProjectsPage() {
     }
   }
 
+  async function renameProject(p: { id: string; name: string }) {
+    const next = window.prompt('Rename project', p.name)
+    if (!next || !next.trim() || next.trim() === p.name) return
+    try {
+      await api.updateProject(p.id, { name: next.trim() })
+      await refresh()
+    } catch (e: any) {
+      setError(e.message)
+    }
+  }
+
+  async function duplicateProject(p: { id: string }) {
+    try {
+      await api.duplicateProject(p.id)
+      await refresh()
+    } catch (e: any) {
+      setError(e.message)
+    }
+  }
+
+  async function toggleArchive(p: { id: string; archived_at?: string | null }) {
+    try {
+      if (p.archived_at) await api.restoreProject(p.id)
+      else await api.archiveProject(p.id)
+      await refresh()
+    } catch (e: any) {
+      setError(e.message)
+    }
+  }
+
   const derivedStates = useMemo(() => {
-    const set = new Set<string>()
+    const base = ['Draft', 'In Progress', 'For Review', 'Changes Requested', 'Approved', 'Exported', 'Archived']
+    const set = new Set<string>(base)
     for (const b of bundles ?? []) set.add(deriveProductionState(b).label)
     return Array.from(set)
   }, [bundles])
@@ -112,7 +154,9 @@ export default function ProjectsPage() {
     rows = [...rows].sort((a, b) =>
       sortKey === 'name'
         ? a.project.name.localeCompare(b.project.name)
-        : b.project.updated_at.localeCompare(a.project.updated_at),
+        : sortKey === 'created'
+          ? b.project.created_at.localeCompare(a.project.created_at)
+          : b.project.updated_at.localeCompare(a.project.updated_at),
     )
     return rows
   }, [bundles, search, stateFilter, sortKey])
@@ -165,12 +209,43 @@ export default function ProjectsPage() {
                 onChange={(e) => setDuration(Number(e.target.value))}
               />
             </label>
+            <label>
+              aspect ratio
+              <select value={aspect} onChange={(e) => setAspect(e.target.value as '9:16' | '16:9')}>
+                <option value="9:16">9:16 (Vertical)</option>
+                <option value="16:9">16:9 (Landscape)</option>
+              </select>
+            </label>
+            <label>
+              frame rate
+              <select value={fps} onChange={(e) => setFps(Number(e.target.value))}>
+                {[24, 25, 30, 50, 60].map((v) => <option key={v} value={v}>{v} fps</option>)}
+              </select>
+            </label>
+            <label>
+              project-data destination (optional)
+              <input
+                placeholder="Default E:\Reels"
+                value={dataRoot}
+                onChange={(e) => setDataRoot(e.target.value)}
+              />
+            </label>
+            <label>
+              starter media path (optional ? link original)
+              <input
+                placeholder="D:\Footage\ride.mp4"
+                value={starterMedia}
+                onChange={(e) => setStarterMedia(e.target.value)}
+                autoFocus={starterLinkHint}
+              />
+            </label>
             <button className="btn-primary" disabled={busy || !name.trim()}>
               {busy ? 'Creating…' : 'Create project'}
             </button>
           </div>
           <p className="muted small">
-            Creates a suite project folder under the projects root (default <code>E:\Reels</code>).
+            Creates a suite project folder under the projects root (default <code>E:\Reels</code>). Starter media is
+            linked in place ? originals are never copied.
           </p>
         </form>
       )}
@@ -199,7 +274,8 @@ export default function ProjectsPage() {
           </select>
           <select aria-label="Sort projects" value={sortKey} onChange={(e) => setSortKey(e.target.value as SortKey)}>
             <option value="updated">Recently updated</option>
-            <option value="name">Name A–Z</option>
+            <option value="name">Name A-Z</option>
+            <option value="created">Newest created</option>
           </select>
           <span className="seg" role="group" aria-label="View mode">
             <button
@@ -284,15 +360,12 @@ export default function ProjectsPage() {
                     </div>
                   </div>
                 </Link>
-                <button
-                  type="button"
-                  className="card-del"
-                  aria-label={`Delete project ${b.project.name}`}
-                  title="Delete project…"
-                  onClick={() => askDelete(b.project)}
-                >
-                  ×
-                </button>
+                <div className="project-card-actions">
+                  <button type="button" className="btn-xs secondary" onClick={() => renameProject(b.project)} title="Rename project">Rename</button>
+                  <button type="button" className="btn-xs secondary" onClick={() => duplicateProject(b.project)} title="Duplicate project metadata (no media copy)">Duplicate</button>
+                  <button type="button" className="btn-xs secondary" onClick={() => toggleArchive(b.project)} title={b.project.archived_at ? 'Restore from archive' : 'Archive project'}>{b.project.archived_at ? 'Restore' : 'Archive'}</button>
+                  <button type="button" className="btn-xs btn-danger-outline" onClick={() => askDelete(b.project)} aria-label={`Delete project ${b.project.name}`}>Delete</button>
+                </div>
               </div>
             )
           })}
@@ -332,14 +405,19 @@ export default function ProjectsPage() {
                     <td>{b.media.length}</td>
                     <td>{fmtDate(b.project.updated_at)}</td>
                     <td>
-                      <button
-                        type="button"
-                        className="secondary btn-xs"
-                        onClick={() => askDelete(b.project)}
-                        aria-label={`Delete project ${b.project.name}`}
-                      >
-                        Delete
-                      </button>
+                      <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
+                        <button type="button" className="secondary btn-xs" onClick={() => renameProject(b.project)}>Rename</button>
+                        <button type="button" className="secondary btn-xs" onClick={() => duplicateProject(b.project)}>Duplicate</button>
+                        <button type="button" className="secondary btn-xs" onClick={() => toggleArchive(b.project)}>{b.project.archived_at ? 'Restore' : 'Archive'}</button>
+                        <button
+                          type="button"
+                          className="secondary btn-xs"
+                          onClick={() => askDelete(b.project)}
+                          aria-label={`Delete project ${b.project.name}`}
+                        >
+                          Delete
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 )

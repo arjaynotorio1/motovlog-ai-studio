@@ -1,6 +1,39 @@
 # Changelog
 
 
+## 2026-12-23 - Spec completion pass: project lifecycle, editor shell, timeline tools, review/export, settings/cache/health, concurrency + SSE
+
+**Project + Home + Projects**
+- New project options: aspect (9:16/16:9), FPS (24/25/30/50/60), optional project-data destination, optional starter media linked in place.
+- Project API: `PATCH /api/projects/{id}` (rename/platform/duration/active aspect/settings), `POST .../archive`, `POST .../restore`, `POST .../duplicate` (clones asset references and edit revisions without copying originals; rewrites timeline asset ids). New columns `archived_at`, `settings_json`, `active_aspect`; ProjectOut exposes them.
+- Home status strip now includes active AI provider/model and links to Settings/Renders/Publishing; stat cards link to filtered Projects views; empty state offers New Project and New Project & Link Footage.
+- Projects: canonical states (Draft, In Progress, For Review, Changes Requested, Approved, Exported, Archived, with dynamic bundle-derived state), Newest-created sort, per-card/list actions Rename, Duplicate, Archive/Restore, Delete.
+
+**Editor shell + preview + timeline**
+- Resizable left/right panels with persisted widths and drag splitters; collapsible AI Director panel; project menu (Rename, Project settings, Duplicate project, Close); project settings modal; model name shown in Director header.
+- New project-wide settings/cache features and UI.
+- PreviewStage: start/end buttons, frame-step, speed selector 0.5-2x, mute toggle, snapshot PNG, safe-margins/center guides toggle, 100% zoom label in timeline, track solo/mute logic; proxies respect real speed.
+- Timeline: clip context menu (Copy, Paste, Duplicate, Split, Delete/lift, Ripple delete, Detach/Link audio, Speed, Volume, Add effect/Transform, Add transition, Properties), copy/paste clipboard + ripple delete + detach/link + speed + volume handlers, snapping toggle, zoom percentage, track controls lock/solo/rename/reorder/height, track height/order fields.
+- Timeline model/renderer: clip `speed` (0.25-4x) with renderer trim/setpts/atempo and preview scaling; track `solo`, `order`, `height`; Python ops `set_speed`, extended `set_track`; title style `font`, `align`, `animation`; new deterministic effects `temperature` and `sharpen`; reset-all-effects.
+- Title presets (Basic, Lower third, Intro, Outro) + font/serif/mono, alignment, animation (fade/none); Audio tab music audition play/stop + selected-music volume/fade-in/fade-out controls; media tile metadata line + richer details.
+- Expected-revision concurrency: `PUT edit-plan` accepts `{doc, expected_revision}` and returns `409 revision_conflict`; UI reloads latest revision on conflict. Revisions store `parent_revision`, `actor`, `ops_json`; service/AI save populate them; AI edit_timeline accepts optional `expected_revision` and returns structured completed/failed ops + duration/clip/track counts.
+- Jobs: `revision_id`/`progress` columns; timeline jobs record revision; runner updates progress through stages; JobOut includes them; new SSE endpoint `GET /api/projects/{id}/events/stream` with polling fallback used by editor render progress. Render bar adds Cancel/Retry and progress %.
+
+**AI Director + review/export + media**
+- AI actions: `set_active_aspect` (switch active variant); prompt updated for set_speed/temperature/sharpen/set_track fields/expected_revision; action card summary includes duration/clip count; remove-media summary distinguishes linked vs uploaded.
+- Review & Export: lifecycle status labels (Queued/Rendering/QC/Ready for Review/Changes Requested/Approved/Exported), explicit confirmation dialog for Approve & Export, approval stores `revision_id`/`actor`, revision shown; QC issues split into Blockers vs Warnings; rejected items deep-link to editor with review notes preloaded into the Director composer; export-to-folder flow (`POST .../artifacts/{id}/export`) validates approval + unchanged size, copies file, registers `exported_video` with source artifact/revision, shows Exported state.
+- Media Library page overhaul: real thumbnails, codec/resolution/fps/audio/size/date metadata, filters by project/codec/missing/min-max duration, details modal with full stream/probe/path/cache info and add-to-another-project, Relink with validation comparison (old vs new metadata, mismatch reasons, confirm only on match), Reveal source, Remove reference/Delete copy with safe dialog; missing/offline badges and paths.
+- Relink validation endpoint `POST .../media/{aid}/relink/validate` returning side-by-side old/new metadata + mismatches; `POST .../reveal` opens the OS file manager at the original. Media import records `fingerprint` (size+mtime stamp); render validation rejects changed/missing source; cache keys remain source-based.
+
+**Settings + health + system**
+- App settings JSON (`GET/PUT /api/settings/app`) persisted to data dir; new Settings tabs: Editor Defaults, Storage & Cache, Performance, Camera & Media; General gains editable preferences (theme/accent/autosave/startup/project-data folder/confirm-destructive). Provider settings gain timeout/max-retries fields and vision-capability chip (chat passes provider timeout).
+- Cache management: `GET /api/cache` stats (thumbs/waveforms/proxies/analysis, disk free), `POST /api/cache/clear` scoped clearing.
+- Health diagnostics: `GET /api/health/diagnostics` with GPU/NVENC/hwaccel checks, providers/vision, recent job errors, cache usage, alembic version, app settings, feature flags; HealthPage shows GPU/diagnostics and exports JSON; Advanced adds API diagnostics/settings JSON links.
+- Design tokens aligned to spec (#0D1018 canvas, #171B27 panels, #2B3142 borders).
+
+**Tests**
+- New `backend/tests/test_completion.py` (7 tests): project options/rename/archive/duplicate, expected-revision 409 + revision metadata, relink validation compare, app settings/cache/diagnostics, approval revision/export, provider tuning fields, speed/track ops.
+- Full regression: `pytest backend/tests -q` -> **99 passed** (1 Starlette deprecation warning, 288.2s). Frontend `npm run build` clean.
 ## 2026-12-23 - Direct original media references (no copies), relink + missing media, aspect final names
 
 **Storage architecture**

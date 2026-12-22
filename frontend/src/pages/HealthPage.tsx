@@ -23,6 +23,7 @@ interface HealthData {
 export default function HealthPage({ embedded = false }: { embedded?: boolean }) {
   const [health, setHealth] = useState<HealthData | null>(null)
   const [providers, setProviders] = useState<Provider[] | null>(null)
+  const [diag, setDiag] = useState<any | null>(null)
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -37,6 +38,10 @@ export default function HealthPage({ embedded = false }: { embedded?: boolean })
         } catch {
           if (!stopped) setProviders([])
         }
+        try {
+          const d = await api.healthDiagnostics()
+          if (!stopped) setDiag(d)
+        } catch { /* diag optional */ }
       } catch (e: any) {
         if (!stopped) setError(e.message)
       }
@@ -59,6 +64,7 @@ export default function HealthPage({ embedded = false }: { embedded?: boolean })
     { label: 'Projects root', ok: health.suite_projects_root_found, detail: health.projects_root },
     { label: 'FFmpeg', ok: health.ffmpeg_found },
     { label: 'FFprobe', ok: health.ffprobe_found },
+    { label: 'GPU encoder', ok: Boolean(diag?.gpu?.nvenc), detail: diag ? (diag.gpu.nvenc ? 'NVENC available (CUVID decode + NVENC encode, CPU fallback)' : diag.gpu.proxy_pipeline) : 'checking?' },
     {
       label: 'n8n webhook',
       ok: health.n8n_webhook_configured,
@@ -179,6 +185,30 @@ export default function HealthPage({ embedded = false }: { embedded?: boolean })
                 </span>
               </div>
             </div>
+          </section>
+
+          <section className="panel">
+            <div className="panel-head">
+              <span className="panel-title">Diagnostics</span>
+            </div>
+            <div className="health-list">
+              <div className="health-row"><span>Migration version</span><span className="mono small">{diag?.alembic_version || '?'}</span></div>
+              <div className="health-row"><span>Cache size</span><span>{diag?.cache ? `${(diag.cache.total_size_bytes / 1048576).toFixed(1)} MB ? ${diag.cache.total_files} files` : '?'}</span></div>
+              <div className="health-row"><span>Recent job errors</span><span>{diag?.recent_errors ? diag.recent_errors.length : '?'}</span></div>
+              {(diag?.recent_errors || []).slice(0, 5).map((err: any) => (
+                <div key={err.job_id} className="health-row">
+                  <span className="mono small">{err.job_id.slice(0, 8)} ? {err.job_type}</span>
+                  <span className="muted small">{String(err.error || '').slice(0, 90)}</span>
+                </div>
+              ))}
+              {(diag?.providers || []).map((p: any) => (
+                <div key={p.id} className="health-row">
+                  <span>{p.display}</span>
+                  <span className="muted small">{p.enabled && p.api_key_set ? 'Active' : p.api_key_set ? 'Key stored' : 'Not configured'} ? vision {p.supports_vision ? 'supported' : 'no'}</span>
+                </div>
+              ))}
+            </div>
+            <a className="secondary btn-xs" href="/api/health/diagnostics" target="_blank" rel="noreferrer" download="ai-vid-diagnostics.json" style={{ display: 'inline-block', marginTop: 8 }}>Export diagnostics JSON</a>
           </section>
 
           <section className="panel">

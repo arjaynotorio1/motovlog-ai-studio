@@ -80,7 +80,8 @@ def _approval_out(a: Approval) -> dict:
     return ApprovalOut(
         id=a.id, project_id=a.project_id, artifact_id=a.artifact_id, decision=a.decision,
         notes=a.notes, artifact_path=a.artifact_path, artifact_size=a.artifact_size,
-        current_size=current, file_status=file_status, created_at=a.created_at,
+        current_size=current, file_status=file_status,
+        revision_id=a.revision_id, actor=a.actor, created_at=a.created_at,
     ).model_dump()
 
 
@@ -105,6 +106,8 @@ def approve_artifact(project_id: str, artifact_id: str, body: ApprovalCreate, db
         notes=body.notes,
         artifact_path=artifact.path,
         artifact_size=path.stat().st_size,
+        revision_id=body.revision_id if body.revision_id is not None else artifact.revision_id,
+        actor=body.actor or "user",
     )
     db.add(approval)
     db.commit()
@@ -138,10 +141,64 @@ def list_artifacts(project_id: str, db: Session = Depends(get_db)):
             {
                 "id": a.id, "project_id": a.project_id, "job_id": a.job_id,
                 "type": a.type, "path": a.path, "validation": a.validation,
+                "revision_id": a.revision_id,
+                "source_artifact_id": a.source_artifact_id,
                 "size_bytes": size, "created_at": a.created_at,
             }
         )
     return {"artifacts": out}
+
+
+
+@router.post("/projects/{project_id}/artifacts/{artifact_id}/export", status_code=201)
+def export_artifact(project_id: str, artifact_id: str, body: dict, db: Session = Depends(get_db)):
+    """Copy an approved final render to a user-selected folder (explicit export action)."""
+    import shutil
+    from pathlib import Path as _P
+    project = db.get(Project, project_id)
+    if project is None:
+        raise error(404, "not_found", f"project {project_id} not found")
+    artifact = db.get(Artifact, artifact_id)
+    if artifact is None or artifact.project_id != project.id:
+        raise error(404, "not_found", f"artifact {artifact_id} not found in this project")
+    if artifact.type not in ("final_video", "master_mix"):
+        raise error(422, "not_exportable", f"artifact type '{artifact.type}' cannot be exported")
+    src = _P(artifact.path)
+    if not src.is_file():
+        raise error(409, "file_missing", "artifact file is missing on disk; cannot export it")
+    approval = db.scalars(
+        select(Approval).where(Approval.artifact_id == artifact.id, Approval.decision == "approved")
+        .order_by(Approval.created_at.desc()).limit(1)
+    ).first()
+    if approval is None:
+        raise error(403, "not_approved", "approve the render before exporting it")
+    if approval.artifact_size is not None and src.stat().st_size != approval.artifact_size:
+        raise error(409, "artifact_changed", "approved render changed on disk; re-approve before exporting")
+    raw_dest = str((body or {}).get("destination_dir") or "").strip()
+    if not raw_dest:
+        raise error(400, "missing_destination", "destination_dir is required")
+    dest_dir = _P(raw_dest).expanduser()
+    if not dest_dir.is_absolute():
+        raise error(400, "bad_destination", "destination_dir must be an absolute folder path")
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        target = dest_dir / src.name
+        shutil.copy2(src, target)
+    except OSError as exc:
+        raise error(400, "export_failed", f"could not write export: {exc}")
+    art = Artifact(
+        id=new_id(), project_id=project.id, job_id=artifact.job_id,
+        type="exported_video", path=str(target), validation="passed",
+        revision_id=artifact.revision_id, source_artifact_id=artifact.id,
+    )
+    db.add(art)
+    db.commit()
+    db.refresh(art)
+    return {
+        "artifact_id": art.id, "source_artifact_id": artifact.id,
+        "destination_path": str(target), "size_bytes": target.stat().st_size,
+        "created_at": art.created_at,
+    }
 
 
 @router.get("/artifacts/{artifact_id}/preview")

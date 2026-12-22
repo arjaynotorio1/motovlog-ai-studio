@@ -141,6 +141,20 @@ def _process_inner(job_id: str, cancel_event: threading.Event) -> None:
     log(f"options={json.dumps(options)}")
 
     state = {"error": None}
+    stage_counter = {"done": 0}
+    stage_total = {"n": 1}
+
+    def update_job_progress(done: int, total: int, status: str | None = None) -> None:
+        try:
+            with SessionLocal() as s:
+                j = s.get(Job, job_id)
+                if j is not None:
+                    j.progress = max(0, min(100, int(round(done * 100 / max(1, total)))))
+                    if status:
+                        j.status = status
+                    s.commit()
+        except Exception:
+            pass
 
     def run_stage(name: str, fn: Callable[[], dict]) -> bool:
         if cancel_event.is_set() or state["error"] is not None:
@@ -164,6 +178,8 @@ def _process_inner(job_id: str, cancel_event: threading.Event) -> None:
                     stage.output_refs = json.dumps(details)
                 db.commit()
             log(f"--- stage {name} succeeded ---")
+            stage_counter["done"] += 1
+            update_job_progress(stage_counter["done"], stage_total["n"])
             return True
         except _Cancelled:
             with SessionLocal() as db:
@@ -187,14 +203,17 @@ def _process_inner(job_id: str, cancel_event: threading.Event) -> None:
             return False
 
     if job_type == "qc_check":
+        stage_total["n"] = 2
         run_stage("qc_measure", lambda: _stage_qc_measure(project_root, options, log, cancel_event))
         run_stage("validate_qc", lambda: _stage_validate_qc(project_root, job_id, log))
     elif job_type == "timeline":
+        stage_total["n"] = 3
         ctx: dict = {}
         run_stage("prepare", lambda: _stage_timeline_prepare(project_id, log, ctx, options))
         run_stage("render", lambda: _stage_timeline_render(project_id, project_root, options, log, cancel_event, ctx))
         run_stage("validate", lambda: _stage_timeline_validate(project_id, job_id, log, ctx))
     else:
+        stage_total["n"] = 3
         run_stage("probe", lambda: _stage_probe(project_root, options, log, cancel_event))
         run_stage("fast_run", lambda: _stage_fast_run(project_root, options, log, cancel_event))
         run_stage("validate", lambda: _stage_validate(project_root, job_id, options, log))
@@ -209,6 +228,8 @@ def _process_inner(job_id: str, cancel_event: threading.Event) -> None:
         else:
             job.status = "succeeded"
         job.finished_at = utcnow_iso()
+        if job.status == "succeeded":
+            job.progress = 100
         db.commit()
     log(f"job finished status={job.status}")
 
@@ -479,7 +500,8 @@ def _stage_timeline_validate(project_id: str, job_id: str, log: Callable, ctx: d
         )
     log(f"validated timeline output: {final} ({info['duration_s']:.2f}s {info['width']}x{info['height']})")
     with SessionLocal() as db:
-        db.add(Artifact(id=new_id(), project_id=project_id, job_id=job_id, type="final_video", path=str(final), validation="passed"))
-        db.add(Artifact(id=new_id(), project_id=project_id, job_id=job_id, type="master_mix", path=str(cut), validation="passed"))
+        rev_id = ctx.get("revision")
+        db.add(Artifact(id=new_id(), project_id=project_id, job_id=job_id, type="final_video", path=str(final), validation="passed", revision_id=rev_id))
+        db.add(Artifact(id=new_id(), project_id=project_id, job_id=job_id, type="master_mix", path=str(cut), validation="passed", revision_id=rev_id))
         db.commit()
     return {"output": str(final), "duration_s": round(info["duration_s"], 2), "width": info["width"], "height": info["height"]}

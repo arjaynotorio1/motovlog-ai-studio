@@ -9,7 +9,7 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..db import get_db
+from ..db import SessionLocal, get_db
 from ..jobs import runner
 from ..models import Artifact, Job, MediaAsset, Project, StageRun, new_id
 from ..schemas import JobCreate, JobOptions, JobOut, QCJobOptions, StageRunOut
@@ -27,6 +27,7 @@ def get_job_or_404(job_id: str, db: Session) -> Job:
 
 
 def _validated_options_json(job_type: str, options: dict) -> str:
+    revision_id = None
     if job_type == "qc_check":
         parsed = QCJobOptions(**options)
         return json.dumps({"artifact_id": parsed.artifact_id}, separators=(",", ":"))
@@ -56,12 +57,14 @@ def _create_job_internal(db: Session, project_id: str, job_type: str, options: d
     except ValueError as exc:
         raise error(422, "invalid_options", str(exc))
 
+    revision_id = None
     if job_type == "qc_check":
         artifact = db.get(Artifact, json.loads(options_json)["artifact_id"])
         if artifact is None or artifact.project_id != project.id:
             raise error(404, "artifact_not_found", "qc artifact not found in this project")
         if artifact.type not in {"final_video", "master_mix", "preview"}:
             raise error(422, "not_qcable", f"cannot QC artifact type '{artifact.type}'")
+        revision_id = artifact.revision_id
     elif job_type == "timeline":
         from ..editor import service as plan_service
         opts = json.loads(options_json)
@@ -72,9 +75,11 @@ def _create_job_internal(db: Session, project_id: str, job_type: str, options: d
                 if plan_service.timeline_duration(doc) <= 0.0:
                     raise plan_service.PlanError("the timeline is empty - add clips before rendering")
                 plan_service.validate_references(doc, plan_service.asset_info(db, project), plan_service.music_info(project))
+                revision_id = int(_meta.get("cursor") or 0) or None
                 db.commit()
             else:
-                plan_service.current_doc_for_render(db, project)
+                _aspect, _doc, _meta = plan_service.current_doc_for_render(db, project)
+                revision_id = int(_meta.get("cursor") or 0) or None
         except plan_service.PlanError as exc:
             raise error(409, "timeline_unavailable", str(exc))
     else:
@@ -116,6 +121,7 @@ def _create_job_internal(db: Session, project_id: str, job_type: str, options: d
         job_type=job_type,
         status="queued",
         options_json=options_json,
+        revision_id=revision_id,
     )
     db.add(job)
     db.commit()
@@ -201,6 +207,30 @@ def cancel_job(job_id: str, db: Session = Depends(get_db)):
     return {"job_id": job_id, "cancel_requested": True}
 
 
+@router.get("/projects/{project_id}/events/stream")
+def project_events_stream(project_id: str, db: Session = Depends(get_db)):
+    """Server-Sent Events progress stream (polling remains the fallback)."""
+    from fastapi.responses import StreamingResponse
+    import time as _time
+    project = get_project_or_404(project_id, db)
+    def gen():
+        for _ in range(180):
+            with SessionLocal() as s:
+                jobs = s.scalars(
+                    select(Job).where(Job.project_id == project.id).order_by(Job.created_at.desc()).limit(10)
+                ).all()
+                payload = [
+                    {"id": j.id, "status": j.status, "job_type": j.job_type,
+                     "progress": j.progress or 0, "revision_id": j.revision_id,
+                     "error": j.error_summary}
+                    for j in jobs
+                ]
+            import json as _json
+            yield f"event: jobs\ndata: {_json.dumps(payload)}\n\n"
+            _time.sleep(1.0)
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 def _job_out(db: Session, job: Job) -> dict:
     stages = db.scalars(
         select(StageRun)
@@ -218,6 +248,8 @@ def _job_out(db: Session, job: Job) -> dict:
         finished_at=job.finished_at,
         cancel_requested=bool(job.cancel_requested),
         error=job.error_summary,
+        revision_id=job.revision_id,
+        progress=job.progress or 0,
         stages=[
             StageRunOut(
                 name=s.stage_name, status=s.status, attempt=s.attempt,

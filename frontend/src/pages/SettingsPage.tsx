@@ -1,13 +1,18 @@
 import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import type { Provider, ProviderTestResult } from '../api'
 import HealthPage from './HealthPage'
 
-type SettingsTab = 'general' | 'providers' | 'health' | 'advanced'
+type SettingsTab = 'general' | 'editor' | 'storage' | 'performance' | 'camera' | 'providers' | 'health' | 'advanced'
 
 const TABS: { id: SettingsTab; label: string }[] = [
   { id: 'general', label: 'General' },
+  { id: 'editor', label: 'Editor Defaults' },
+  { id: 'storage', label: 'Storage & Cache' },
+  { id: 'performance', label: 'Performance' },
+  { id: 'camera', label: 'Camera & Media' },
   { id: 'providers', label: 'AI Providers' },
   { id: 'health', label: 'System Health' },
   { id: 'advanced', label: 'Advanced' },
@@ -29,6 +34,8 @@ interface Draft {
   model: string
   enabled: boolean
   api_key: string
+  timeout_s: number
+  max_retries: number
 }
 
 interface HealthLite {
@@ -37,7 +44,13 @@ interface HealthLite {
 }
 
 export default function SettingsPage() {
-  const [tab, setTab] = useState<SettingsTab>('general')
+  const [params] = useSearchParams()
+  const initialTab = (params.get('tab') || 'general') as SettingsTab
+  const [tab, setTab] = useState<SettingsTab>(TABS.some((x) => x.id === initialTab) ? initialTab : 'general')
+  const [appSettings, setAppSettings] = useState<Record<string, any> | null>(null)
+  const [cacheInfo, setCacheInfo] = useState<any | null>(null)
+  const [cacheBusy, setCacheBusy] = useState(false)
+  const [appNotice, setAppNotice] = useState('')
   const [providers, setProviders] = useState<Provider[]>([])
   const [secretBackend, setSecretBackend] = useState('')
   const [health, setHealth] = useState<HealthLite | null>(null)
@@ -63,7 +76,7 @@ export default function SettingsPage() {
       setDrafts((prev) => {
         const next: Record<string, Draft> = { ...prev }
         for (const p of body.providers) {
-          if (!next[p.id]) next[p.id] = { base_url: p.base_url, model: p.model, enabled: p.enabled, api_key: '' }
+          if (!next[p.id]) next[p.id] = { base_url: p.base_url, model: p.model, enabled: p.enabled, api_key: '', timeout_s: p.timeout_s ?? 60, max_retries: p.max_retries ?? 1 }
         }
         return next
       })
@@ -74,6 +87,8 @@ export default function SettingsPage() {
 
   useEffect(() => {
     refresh()
+    api.getAppSettings().then(setAppSettings).catch(() => {})
+    api.getCacheInfo().then(setCacheInfo).catch(() => {})
     api
       .health()
       .then((h: any) => setHealth({ timezone: h.timezone, n8n_webhook_configured: h.n8n_webhook_configured }))
@@ -104,9 +119,11 @@ export default function SettingsPage() {
         base_url: d.base_url,
         model: d.model,
         enabled: d.enabled,
-      }
+        timeout_s: d.timeout_s,
+        max_retries: d.max_retries,
+      } as Record<string, unknown>
       if (d.api_key.trim()) body.api_key = d.api_key.trim()
-      await api.saveProvider(p.id, body)
+      await api.saveProvider(p.id, body as any)
       setDraft(p.id, { api_key: '' })
       setNotice(`${p.display} saved${d.api_key.trim() ? ' (key stored in Windows Credential Manager)' : ''}`)
       await refresh()
@@ -147,6 +164,35 @@ export default function SettingsPage() {
       setBusy('')
     }
   }
+
+  async function saveAppSection(section: string, patch: Record<string, unknown>) {
+    if (!appSettings) return
+    const next = { ...appSettings, [section]: { ...(appSettings[section] || {}), ...patch } }
+    setAppSettings(next)
+    try {
+      const saved = await api.saveAppSettings({ [section]: patch })
+      setAppSettings(saved)
+      setAppNotice('Settings saved.')
+      window.setTimeout(() => setAppNotice(''), 2500)
+    } catch (e: any) {
+      setError(e.message)
+    }
+  }
+
+  async function clearCache(scope: string) {
+    setCacheBusy(true)
+    try {
+      const res = await api.clearCache(scope)
+      setCacheInfo(await api.getCacheInfo())
+      setAppNotice(`Cleared ${scope} cache (${Math.round((res.freed_bytes || 0) / 1024)} KB freed).`)
+    } catch (e: any) {
+      setError(e.message)
+    } finally {
+      setCacheBusy(false)
+    }
+  }
+
+  const fmtMB = (n: number) => `${(n / (1024 * 1024)).toFixed(1)} MB`
 
   const activeProvider = providers.find((p) => p.enabled && p.api_key_set) ?? null
 
@@ -199,6 +245,7 @@ export default function SettingsPage() {
 
       {error && <p className="error">{error}</p>}
       {notice && <p className="notice">{notice}</p>}
+      {appNotice && <p className="notice">{appNotice}</p>}
 
       <div className="settings-tabs" role="tablist" aria-label="Settings sections">
         {TABS.map((t) => (
@@ -241,6 +288,34 @@ export default function SettingsPage() {
 
           <div className="ws-col">
             <section className="panel">
+              <div className="panel-head"><span className="panel-title">Preferences</span></div>
+              {appSettings && (
+                <div className="set-grid">
+                  <label className="editor-field">Theme
+                    <select value={appSettings.general?.theme || 'Dark cinematic'} onChange={(e) => void saveAppSection('general', { theme: e.target.value })}>
+                      <option value="Dark cinematic">Dark cinematic</option>
+                    </select>
+                  </label>
+                  <label className="editor-field">Accent
+                    <select value={appSettings.general?.accent || 'Purple'} onChange={(e) => void saveAppSection('general', { accent: e.target.value })}>
+                      <option value="Purple">Purple</option>
+                    </select>
+                  </label>
+                  <label className="check"><input type="checkbox" checked={appSettings.general?.autosave !== false} onChange={(e) => void saveAppSection('general', { autosave: e.target.checked })} /> Autosave timeline edits</label>
+                  <label className="check"><input type="checkbox" checked={appSettings.general?.confirm_destructive !== false} onChange={(e) => void saveAppSection('general', { confirm_destructive: e.target.checked })} /> Confirm destructive actions</label>
+                  <label className="editor-field">Startup behavior
+                    <select value={appSettings.general?.startup_behavior || 'home'} onChange={(e) => void saveAppSection('general', { startup_behavior: e.target.value })}>
+                      <option value="home">Open Home / Production Overview</option>
+                      <option value="projects">Open Projects</option>
+                    </select>
+                  </label>
+                  <label className="editor-field">Default project-data folder
+                    <input value={appSettings.general?.default_projects_root || ''} onChange={(e) => void saveAppSection('general', { default_projects_root: e.target.value })} />
+                  </label>
+                </div>
+              )}
+            </section>
+            <section className="panel">
               <div className="panel-head">
                 <span className="panel-title">Editor defaults</span>
               </div>
@@ -266,6 +341,134 @@ export default function SettingsPage() {
               </p>
             </section>
           </div>
+        </div>
+      )}
+
+      {appSettings && tab === 'editor' && (
+        <div className="ws-two settings-top">
+          <section className="panel">
+            <div className="panel-head"><span className="panel-title">Editor defaults</span></div>
+            <div className="set-grid">
+              <label className="editor-field">Default aspect
+                <select value={appSettings.editor?.default_aspect || '9:16'} onChange={(e) => void saveAppSection('editor', { default_aspect: e.target.value })}>
+                  <option value="9:16">9:16 Vertical</option><option value="16:9">16:9 Landscape</option>
+                </select>
+              </label>
+              <label className="editor-field">Default FPS
+                <select value={appSettings.editor?.default_fps || 30} onChange={(e) => void saveAppSection('editor', { default_fps: Number(e.target.value) })}>
+                  {[24, 25, 30, 50, 60].map((v) => <option key={v} value={v}>{v}</option>)}
+                </select>
+              </label>
+              <label className="editor-field">Preview quality
+                <select value={appSettings.editor?.preview_quality || 'proxy-auto'} onChange={(e) => void saveAppSection('editor', { preview_quality: e.target.value })}>
+                  <option value="proxy-auto">Auto (original if compatible, proxy for heavy codecs)</option>
+                  <option value="proxy-always">Always proxy when available</option>
+                  <option value="original">Prefer original stream</option>
+                </select>
+              </label>
+              <label className="check"><input type="checkbox" checked={appSettings.editor?.snapping !== false} onChange={(e) => void saveAppSection('editor', { snapping: e.target.checked })} /> Snapping enabled by default</label>
+              <label className="editor-field">Timeline zoom (px/sec)
+                <input type="number" min={6} max={200} value={appSettings.editor?.timeline_zoom ?? 32} onChange={(e) => void saveAppSection('editor', { timeline_zoom: Number(e.target.value) })} />
+              </label>
+              <label className="editor-field">Track height
+                <select value={appSettings.editor?.track_height || 'normal'} onChange={(e) => void saveAppSection('editor', { track_height: e.target.value })}>
+                  <option value="compact">Compact</option><option value="normal">Normal</option><option value="tall">Tall</option>
+                </select>
+              </label>
+              <label className="editor-field">Title default size (px)
+                <input type="number" min={12} max={240} value={appSettings.editor?.title_size_px ?? 72} onChange={(e) => void saveAppSection('editor', { title_size_px: Number(e.target.value) })} />
+              </label>
+              <label className="editor-field">Title default color
+                <input type="color" value={appSettings.editor?.title_color || '#ffffff'} onChange={(e) => void saveAppSection('editor', { title_color: e.target.value })} />
+              </label>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {appSettings && tab === 'storage' && (
+        <div className="ws-two settings-top">
+          <section className="panel">
+            <div className="panel-head"><span className="panel-title">Storage &amp; Cache</span></div>
+            <div className="health-list">
+              <div className="health-row"><span>Cache root</span><span className="mono small">{cacheInfo?.root || appSettings.storage?.cache_dir}</span></div>
+              <div className="health-row"><span>Total cache size</span><span>{cacheInfo ? `${fmtMB(cacheInfo.total_size_bytes)} ? ${cacheInfo.total_files} files` : '?'}</span></div>
+              {(Object.entries(cacheInfo?.entries || {}) as [string, any][]).map(([name, e]) => (
+                <div key={name} className="health-row"><span>{name}</span><span>{fmtMB(e.size_bytes)} ? {e.files} files</span></div>
+              ))}
+              <div className="health-row"><span>Disk free</span><span>{cacheInfo ? fmtMB(cacheInfo.disk_free_bytes) : '?'}</span></div>
+            </div>
+            <p className="muted small">Clearing cache only removes regenerable thumbnails, waveforms, proxies and analysis. Source media is never touched.</p>
+            <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
+              {['all', 'thumbs', 'waveforms', 'proxies', 'analysis'].map((scope) => (
+                <button key={scope} type="button" className="secondary btn-xs" disabled={cacheBusy} onClick={() => void clearCache(scope)}>Clear {scope}</button>
+              ))}
+            </div>
+          </section>
+          <section className="panel">
+            <div className="panel-head"><span className="panel-title">Proxy policy</span></div>
+            <label className="editor-field">Heavy codec proxy generation
+              <select value={appSettings.storage?.proxy_policy || 'auto'} onChange={(e) => void saveAppSection('storage', { proxy_policy: e.target.value })}>
+                <option value="auto">Auto (HEVC / 10-bit only)</option>
+                <option value="always">Always create proxy</option>
+                <option value="never">Never create proxy</option>
+              </select>
+            </label>
+            <p className="muted small">Cache location is managed by STUDIO_DATA_DIR/backend data. Existing media files are never cleared here.</p>
+          </section>
+        </div>
+      )}
+
+      {appSettings && tab === 'performance' && (
+        <div className="ws-two settings-top">
+          <section className="panel">
+            <div className="panel-head"><span className="panel-title">Performance</span></div>
+            <div className="set-grid">
+              <label className="editor-field">Proxy encoder
+                <select value={appSettings.performance?.encoder || 'auto'} onChange={(e) => void saveAppSection('performance', { encoder: e.target.value })}>
+                  <option value="auto">Auto (NVENC/CUVID when available, CPU fallback)</option>
+                  <option value="nvenc">NVENC / CUVID</option>
+                  <option value="cpu">CPU libx264</option>
+                </select>
+              </label>
+              <label className="editor-field">Proxy preview height (px)
+                <input type="number" min={240} max={1080} step={120} value={appSettings.performance?.proxy_height ?? 480} onChange={(e) => void saveAppSection('performance', { proxy_height: Number(e.target.value) })} />
+              </label>
+              <label className="editor-field">Max parallel jobs
+                <input type="number" min={1} max={4} value={appSettings.performance?.max_parallel_jobs ?? 1} onChange={(e) => void saveAppSection('performance', { max_parallel_jobs: Number(e.target.value) })} />
+              </label>
+              <label className="editor-field">Max parallel proxy jobs
+                <input type="number" min={1} max={4} value={appSettings.performance?.max_proxy_jobs ?? 1} onChange={(e) => void saveAppSection('performance', { max_proxy_jobs: Number(e.target.value) })} />
+              </label>
+            </div>
+            <p className="muted small">Encoder preference is saved for diagnostics/policy. Current proxy generation uses GPU when available with automatic CPU fallback.</p>
+          </section>
+        </div>
+      )}
+
+      {appSettings && tab === 'camera' && (
+        <div className="ws-two settings-top">
+          <section className="panel">
+            <div className="panel-head"><span className="panel-title">Camera &amp; Media</span></div>
+            <div className="set-grid">
+              <label className="editor-field">Insta360 X2 / raw .insv handling
+                <select value={appSettings.camera?.insv_policy || 'reframe-in-insta360-studio'} onChange={(e) => void saveAppSection('camera', { insv_policy: e.target.value })}>
+                  <option value="reframe-in-insta360-studio">Require reframe to flat MP4 in Insta360 Studio (current)</option>
+                </select>
+              </label>
+              <label className="editor-field">Preferred audio stream
+                <select value={appSettings.camera?.audio_stream || 'first'} onChange={(e) => void saveAppSection('camera', { audio_stream: e.target.value })}>
+                  <option value="first">First audio stream</option>
+                </select>
+              </label>
+              <label className="editor-field">Relink behavior
+                <select value={appSettings.camera?.relink_mode || 'manual-validate'} onChange={(e) => void saveAppSection('camera', { relink_mode: e.target.value })}>
+                  <option value="manual-validate">Manual relink with metadata validation (current)</option>
+                </select>
+              </label>
+            </div>
+            <p className="muted small">Supported import codecs/extensions follow VIDEO_EXTS (.mp4 .mov .m4v .mkv .webm). Raw .insv is rejected with reframe guidance; full 360 reframing/SDK is not claimed. Ace Pro letterbox metadata is probed and shown in analysis.</p>
+          </section>
         </div>
       )}
 
@@ -348,6 +551,9 @@ export default function SettingsPage() {
                     <span className={`chip ${p === activeProvider ? 'chip-purple' : ''}`}>
                       {p === activeProvider ? 'Active' : 'Inactive'}
                     </span>
+                    <span className="chip" title="Whether this provider/model supports image input for footage vision">
+                      {p.supports_vision === false ? 'No vision' : 'Vision capable'}
+                    </span>
                     <span
                       className={`chip ${
                         reachable === 'reachable' ? 'chip-green' : reachable === 'unreachable' ? 'chip-red' : ''
@@ -368,6 +574,14 @@ export default function SettingsPage() {
                     <label>
                       model
                       <input value={d.model} onChange={(e) => setDraft(p.id, { model: e.target.value })} />
+                    </label>
+                    <label>
+                      timeout (seconds)
+                      <input type="number" min={5} max={300} value={d.timeout_s} onChange={(e) => setDraft(p.id, { timeout_s: Number(e.target.value) })} />
+                    </label>
+                    <label>
+                      max retries
+                      <input type="number" min={0} max={5} value={d.max_retries} onChange={(e) => setDraft(p.id, { max_retries: Number(e.target.value) })} />
                     </label>
                     <label className="check">
                       <input
@@ -463,6 +677,14 @@ export default function SettingsPage() {
               </Link>
             ))}
           </div>
+          <section className="panel" style={{ marginTop: 10 }}>
+            <div className="panel-head"><span className="panel-title">API diagnostics &amp; migrations</span></div>
+            <p className="muted small">Download a JSON snapshot with health, GPU encoder checks, provider state, cache usage, recent job errors, migration version and feature flags.</p>
+            <div className="row" style={{ gap: 8 }}>
+              <a className="secondary btn-xs" href="/api/health/diagnostics" target="_blank" rel="noreferrer">Open diagnostics JSON</a>
+              <a className="secondary btn-xs" href="/api/settings/app" target="_blank" rel="noreferrer">Open app settings JSON</a>
+            </div>
+          </section>
         </>
       )}
     </div>

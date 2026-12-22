@@ -50,6 +50,8 @@ interface LeftPanelProps {
   onAddEffect: (clipId: string, type: string, value: number) => void
   onUpdateEffect: (clipId: string, effectId: string, value: number) => void
   onRemoveEffect: (clipId: string, effectId: string) => void
+  onResetEffects?: (clipId: string) => void
+  onUpdateMusicClip?: (clipId: string, patch: Record<string, unknown>, label: string) => void
 }
 
 function TabIcon({ name }: { name: string }) {
@@ -288,6 +290,8 @@ function MediaTab(props: LeftPanelProps) {
     setRelinkBusy(true)
     setRelinkError('')
     try {
+      const check = await api.validateRelink(projectId, relinkAsset.id, relinkPath.trim())
+      if (!check.matches) throw new Error('Replacement does not match: ' + check.mismatches.join('; '))
       const updated = await onRelinkAsset(relinkAsset.id, relinkPath.trim())
       if (updated) {
         setRelinkAsset(null)
@@ -432,6 +436,12 @@ function MediaTab(props: LeftPanelProps) {
                       </button>
                     </span>
                   </div>
+                  {!a.missing && (
+                    <div className="nle-media-detail-line" title={a.managed_path}>
+                      {a.probe ? `${a.probe.width}x${a.probe.height} | ${String(a.probe.vcodec || '').toUpperCase()} | ${Number(a.probe.fps || 0).toFixed(0)}fps | ` : ''}
+                      {(a.size_bytes / 1e6).toFixed(1)} MB
+                    </div>
+                  )}
                 </div>
                 {a.missing && (
                   <div className="nle-media-missing">
@@ -532,6 +542,23 @@ function MusicRow({
   onDuration: (dur: number) => void
 }) {
   const [dur, setDur] = useState<number | null>(null)
+  const [auditioning, setAuditioning] = useState(false)
+  const audioRef = useRef<HTMLAudioElement | null>(null)
+  const toggleAudition = () => {
+    if (!audioRef.current) {
+      const a = new Audio(api.musicStreamUrl(projectId, file))
+      a.onended = () => setAuditioning(false)
+      audioRef.current = a
+    }
+    if (auditioning) {
+      audioRef.current.pause()
+      setAuditioning(false)
+    } else {
+      audioRef.current.currentTime = 0
+      audioRef.current.play().then(() => setAuditioning(true)).catch(() => setAuditioning(false))
+    }
+  }
+  useEffect(() => () => { audioRef.current?.pause() }, [file])
   useEffect(() => {
     let alive = true
     api
@@ -567,13 +594,14 @@ function MusicRow({
           {dur != null ? fmtTime(dur) : `${(sizeBytes / 1e6).toFixed(1)} MB`}
         </span>
       </div>
+      <button type="button" className="nle-small-btn" onClick={toggleAudition} title={auditioning ? 'Stop audition' : 'Audition music'}>{auditioning ? '?' : '?'}</button>
       <button type="button" className="nle-small-btn" onClick={onAdd} title="Add music at playhead">+ Add</button>
     </div>
   )
 }
 
 function AudioTab(props: LeftPanelProps) {
-  const { projectId, musicFiles, uploadingMusic, onUploadMusic, onAddMusicAtPlayhead, onMusicDuration } = props
+  const { projectId, musicFiles, uploadingMusic, onUploadMusic, onAddMusicAtPlayhead, onMusicDuration, doc, selectedClipId } = props
   const fileRef = useRef<HTMLInputElement | null>(null)
   return (
     <div className="nle-panel">
@@ -610,7 +638,26 @@ function AudioTab(props: LeftPanelProps) {
           ))}
         </div>
       )}
-      <p className="nle-hint">Music files stay inside this project’s AUDIO/music folder and are referenced by filename.</p>
+      {(() => {
+        const ref = findClip(doc, selectedClipId)
+        const mclip = ref && ref.clip.kind === 'music' ? ref.clip : null
+        if (!mclip) return <p className="nle-hint">Select a music clip on the timeline to adjust its volume and fades.</p>
+        return (
+          <div className="nle-form nle-music-controls">
+            <div className="nle-selected-label">Selected music: <strong>{mclip.file}</strong></div>
+            <label className="nle-field"><span>Volume {mclip.volume.toFixed(2)}</span>
+              <input type="range" min={0} max={3} step={0.05} defaultValue={mclip.volume} onPointerUp={(e) => props.onUpdateMusicClip?.(mclip.id, { volume: Number((e.target as HTMLInputElement).value) }, 'Music volume')} aria-label="Music clip volume" />
+            </label>
+            <label className="nle-field"><span>Fade in {mclip.fade_in_s.toFixed(2)}s</span>
+              <input type="range" min={0} max={10} step={0.1} defaultValue={mclip.fade_in_s} onPointerUp={(e) => props.onUpdateMusicClip?.(mclip.id, { fade_in_s: Number((e.target as HTMLInputElement).value) }, 'Music fade in')} aria-label="Music fade in" />
+            </label>
+            <label className="nle-field"><span>Fade out {mclip.fade_out_s.toFixed(2)}s</span>
+              <input type="range" min={0} max={10} step={0.1} defaultValue={mclip.fade_out_s} onPointerUp={(e) => props.onUpdateMusicClip?.(mclip.id, { fade_out_s: Number((e.target as HTMLInputElement).value) }, 'Music fade out')} aria-label="Music fade out" />
+            </label>
+          </div>
+        )
+      })()}
+      <p className="nle-hint">Music files stay inside this project?s AUDIO/music folder and are referenced by filename.</p>
     </div>
   )
 }
@@ -632,6 +679,26 @@ function TitlesTab(props: LeftPanelProps) {
   const [sizePx, setSizePx] = useState(72)
   const [duration, setDuration] = useState(3)
   const [bgOpacity, setBgOpacity] = useState(0.55)
+  const [font, setFont] = useState<'sans' | 'serif' | 'mono'>('sans')
+  const [align, setAlign] = useState<'left' | 'center' | 'right'>('center')
+  const [animation, setAnimation] = useState<'none' | 'fade'>('fade')
+  const applyPreset = (preset: 'basic' | 'lower' | 'intro' | 'outro') => {
+    if (!title) return
+    const map = {
+      basic: { position: 'center' as const, size_px: 72, background_opacity: 0.55, align: 'center' as const, font: 'sans' as const, animation: 'fade' as const, duration_s: 3 },
+      lower: { position: 'bottom' as const, size_px: 44, background_opacity: 0.7, align: 'left' as const, font: 'sans' as const, animation: 'fade' as const, duration_s: 4 },
+      intro: { position: 'center' as const, size_px: 96, background_opacity: 0.35, align: 'center' as const, font: 'serif' as const, animation: 'fade' as const, duration_s: 2.5 },
+      outro: { position: 'bottom' as const, size_px: 60, background_opacity: 0.5, align: 'center' as const, font: 'sans' as const, animation: 'fade' as const, duration_s: 3 },
+    }
+    const p = map[preset]
+    setPosition(p.position)
+    setSizePx(p.size_px)
+    setBgOpacity(p.background_opacity)
+    setAlign(p.align)
+    setFont(p.font)
+    setAnimation(p.animation)
+    setDuration(p.duration_s)
+  }
 
   useEffect(() => {
     if (!title) return
@@ -641,6 +708,9 @@ function TitlesTab(props: LeftPanelProps) {
     setSizePx(title.style.size_px)
     setDuration(title.duration_s)
     setBgOpacity(title.style.background_opacity)
+    setFont(title.style.font || 'sans')
+    setAlign(title.style.align || 'center')
+    setAnimation(title.style.animation || 'fade')
   }, [title?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -651,7 +721,10 @@ function TitlesTab(props: LeftPanelProps) {
     setSizePx(title.style.size_px)
     setDuration(title.duration_s)
     setBgOpacity(title.style.background_opacity)
-  }, [title?.text, title?.style.position, title?.style.color, title?.style.size_px, title?.style.background_opacity, title?.duration_s]) // eslint-disable-line react-hooks/exhaustive-deps
+    setFont(title.style.font || 'sans')
+    setAlign(title.style.align || 'center')
+    setAnimation(title.style.animation || 'fade')
+  }, [title?.text, title?.style.position, title?.style.color, title?.style.size_px, title?.style.background_opacity, title?.style.font, title?.style.align, title?.style.animation, title?.duration_s]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const dirty =
     title != null &&
@@ -660,7 +733,10 @@ function TitlesTab(props: LeftPanelProps) {
       color.toLowerCase() !== title.style.color.toLowerCase() ||
       sizePx !== title.style.size_px ||
       Math.abs(duration - title.duration_s) > 0.01 ||
-      Math.abs(bgOpacity - title.style.background_opacity) > 0.01)
+      Math.abs(bgOpacity - title.style.background_opacity) > 0.01 ||
+      font !== (title.style.font || 'sans') ||
+      align !== (title.style.align || 'center') ||
+      animation !== (title.style.animation || 'fade'))
 
   const apply = () => {
     if (!title || !dirty) return
@@ -669,7 +745,7 @@ function TitlesTab(props: LeftPanelProps) {
       title.id,
       {
         text: cleanText,
-        style: { position, color, size_px: Math.round(sizePx), background_opacity: bgOpacity },
+        style: { position, color, size_px: Math.round(sizePx), background_opacity: bgOpacity, font, align, animation },
         duration_s: Math.max(0.3, Number(duration.toFixed(2))),
       },
       `Edit title '${cleanText.slice(0, 24)}'`,
@@ -681,6 +757,13 @@ function TitlesTab(props: LeftPanelProps) {
       <div className="nle-panel-actions">
         <button type="button" className="nle-primary-btn" onClick={onAddTitle}>T Add title at playhead</button>
       </div>
+      {title && (
+        <div className="nle-preset-row" aria-label="Title presets">
+          {(['basic', 'lower', 'intro', 'outro'] as const).map((p) => (
+            <button key={p} type="button" className="nle-small-btn" onClick={() => applyPreset(p)}>{p === 'lower' ? 'Lower third' : p[0].toUpperCase() + p.slice(1)}</button>
+          ))}
+        </div>
+      )}
       {titleClips.length > 0 && (
         <div className="nle-title-list">
           {titleClips.map((c) => (
@@ -741,6 +824,23 @@ function TitlesTab(props: LeftPanelProps) {
               onChange={(e) => setDuration(Number(e.target.value))}
             />
           </label>
+          <div className="nle-field-row">
+            <label className="nle-field"><span>Font</span>
+              <select value={font} onChange={(e) => setFont(e.target.value as 'sans' | 'serif' | 'mono')}>
+                <option value="sans">Sans</option><option value="serif">Serif</option><option value="mono">Mono</option>
+              </select>
+            </label>
+            <label className="nle-field"><span>Align</span>
+              <select value={align} onChange={(e) => setAlign(e.target.value as 'left' | 'center' | 'right')}>
+                <option value="left">Left</option><option value="center">Center</option><option value="right">Right</option>
+              </select>
+            </label>
+            <label className="nle-field"><span>Animation</span>
+              <select value={animation} onChange={(e) => setAnimation(e.target.value as 'none' | 'fade')}>
+                <option value="fade">Fade</option><option value="none">None</option>
+              </select>
+            </label>
+          </div>
           <label className="nle-field">
             <span>Background opacity {Math.round(bgOpacity * 100)}%</span>
             <input type="range" min={0} max={1} step={0.05} value={bgOpacity} onChange={(e) => setBgOpacity(Number(e.target.value))} />
@@ -878,7 +978,7 @@ function EffectRow({
 }
 
 function EffectsTab(props: LeftPanelProps) {
-  const { doc, selectedClipId, onAddEffect, onUpdateEffect, onRemoveEffect } = props
+  const { doc, selectedClipId, onAddEffect, onUpdateEffect, onRemoveEffect, onResetEffects } = props
   const selected = findClip(doc, selectedClipId)
   const clip = selected && selected.clip.kind === 'media' ? (selected.clip as MediaClip) : null
   if (!clip) {
@@ -905,6 +1005,9 @@ function EffectsTab(props: LeftPanelProps) {
             />
           ))}
         </div>
+      )}
+      {clip.effects.length > 0 && (
+        <button type="button" className="nle-ghost-btn danger" onClick={() => onResetEffects?.(clip.id)}>Reset all effects</button>
       )}
       <div className="nle-fx-add-list">
         {EFFECT_DEFS.filter((d) => !clip.effects.some((f) => f.type === d.type)).map((d) => (

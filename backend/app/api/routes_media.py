@@ -1,6 +1,7 @@
 import json
 import re
 import shutil
+import sys
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, UploadFile
@@ -13,6 +14,11 @@ from ..db import get_db
 from ..editor import media_cache
 from ..media_probe import probe_video_file
 from ..models import Job, MediaAsset, Project, new_id, utcnow_iso
+
+
+def fingerprint_for(path: Path) -> str:
+    st = path.stat()
+    return f"{st.st_size}-{int(st.st_mtime)}"
 from ..schemas import MediaAssetOut
 from .helpers import error, is_inside
 from .routes_projects import get_project_or_404
@@ -58,6 +64,7 @@ def _finalize_import(db: Session, project: Project, dest: Path, original_path: s
         storage_mode="copy",
         kind="footage",
         size_bytes=dest.stat().st_size,
+        fingerprint=fingerprint_for(dest),
         probe_json=json.dumps(entry) if entry else None,
         has_audio=int(entry["has_audio"]) if entry and entry.get("has_audio") is not None else None,
         missing_since=None,
@@ -121,6 +128,7 @@ def _finalize_linked(db: Session, project: Project, src: Path) -> MediaAssetOut:
         storage_mode="linked",
         kind="footage",
         size_bytes=src.stat().st_size,
+        fingerprint=fingerprint_for(src),
         probe_json=json.dumps(entry),
         has_audio=1 if entry.get("has_audio") else 0,
         missing_since=None,
@@ -154,6 +162,7 @@ def _asset_out(asset: MediaAsset, warnings: list[str] | None = None) -> MediaAss
         probe=entry,
         has_audio=bool(asset.has_audio) if asset.has_audio is not None else None,
         warnings=warnings or [],
+        fingerprint=asset.fingerprint,
         created_at=asset.created_at,
     )
 
@@ -210,6 +219,9 @@ def list_media(project_id: str, db: Session = Depends(get_db)):
         elif not exists and not a.missing_since:
             a.missing_since = utcnow_iso()
             dirty = True
+        if exists and not a.fingerprint:
+            a.fingerprint = fingerprint_for(Path(a.managed_path))
+            dirty = True
         entry = json.loads(a.probe_json) if a.probe_json else None
         if exists:
             _warm_preview_proxy(a, entry)
@@ -247,6 +259,75 @@ async def upload_music(project_id: str, file: UploadFile, db: Session = Depends(
     }
 
 
+def _compare_replacement(asset: MediaAsset, src: Path):
+    entry, warnings = _probe_linked(src)
+    old: dict = {}
+    if asset.probe_json:
+        try:
+            old = json.loads(asset.probe_json) or {}
+        except json.JSONDecodeError:
+            old = {}
+    mismatches: list[str] = []
+    old_dur = float(old.get("duration") or 0.0)
+    new_dur = float(entry.get("duration") or 0.0)
+    if old_dur > 0 and new_dur > 0 and abs(new_dur - old_dur) > max(0.75, old_dur * 0.02):
+        mismatches.append(
+            f"duration {new_dur:.2f}s != registered {old_dur:.2f}s"
+        )
+    old_w, old_h = int(old.get("width") or 0), int(old.get("height") or 0)
+    if old_w and old_h and (int(entry.get("width") or 0), int(entry.get("height") or 0)) != (old_w, old_h):
+        mismatches.append(
+            f"resolution {entry.get('width')}x{entry.get('height')} != registered {old_w}x{old_h}"
+        )
+    return entry, warnings, old, mismatches
+
+
+@router.post("/{asset_id}/relink/validate")
+def validate_relink(project_id: str, asset_id: str, body: dict, db: Session = Depends(get_db)):
+    """Dry-run relink validation: probe replacement and report metadata comparison."""
+    project = get_project_or_404(project_id, db)
+    asset = db.get(MediaAsset, asset_id)
+    if asset is None or asset.project_id != project.id:
+        raise error(404, "not_found", f"media asset {asset_id} not found in this project")
+    src = _resolve_link_source((body or {}).get("source_path"))
+    entry, warnings, old, mismatches = _compare_replacement(asset, src)
+    return {
+        "ok": len(mismatches) == 0,
+        "matches": len(mismatches) == 0,
+        "mismatches": mismatches,
+        "warnings": warnings,
+        "registered_path": asset.managed_path,
+        "new_path": str(src),
+        "old": {"duration": old.get("duration"), "width": old.get("width"),
+                "height": old.get("height"), "size_bytes": asset.size_bytes, "vcodec": old.get("vcodec")},
+        "new": {"duration": entry.get("duration"), "width": entry.get("width"),
+                "height": entry.get("height"), "size_bytes": entry.get("size_bytes"), "vcodec": entry.get("vcodec")},
+    }
+
+
+@router.post("/{asset_id}/reveal")
+def reveal_media(project_id: str, asset_id: str, db: Session = Depends(get_db)):
+    """Open the OS file manager at the registered original (desktop convenience)."""
+    import subprocess
+    project = get_project_or_404(project_id, db)
+    asset = db.get(MediaAsset, asset_id)
+    if asset is None or asset.project_id != project.id:
+        raise error(404, "not_found", f"media asset {asset_id} not found in this project")
+    path = Path(asset.managed_path)
+    if not path.is_file():
+        raise error(404, "file_missing", f"original media file is missing: {asset.managed_path}")
+    try:
+        if sys.platform.startswith("win"):
+            subprocess.Popen(["explorer", f"/select,{path}"])
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(path)])
+        else:
+            subprocess.Popen(["xdg-open", str(path.parent)])
+    except OSError as exc:
+        raise error(500, "reveal_failed", str(exc))
+    return {"revealed": True, "path": str(path)}
+
+
 @router.post("/{asset_id}/relink")
 def relink_media(project_id: str, asset_id: str, body: dict, db: Session = Depends(get_db)):
     """Point a missing asset at its moved/renamed original (keeps asset id)."""
@@ -263,34 +344,19 @@ def relink_media(project_id: str, asset_id: str, body: dict, db: Session = Depen
             f"project has an active job ({active.id}, {active.status}); cancel it before relinking media",
         )
     src = _resolve_link_source((body or {}).get("source_path"))
-    entry, warnings = _probe_linked(src)
-
-    old: dict = {}
-    if asset.probe_json:
-        try:
-            old = json.loads(asset.probe_json) or {}
-        except json.JSONDecodeError:
-            old = {}
-    old_dur = float(old.get("duration") or 0.0)
-    new_dur = float(entry.get("duration") or 0.0)
-    if old_dur > 0 and new_dur > 0 and abs(new_dur - old_dur) > max(0.75, old_dur * 0.02):
+    entry, warnings, old, mismatches = _compare_replacement(asset, src)
+    if mismatches:
         raise error(
             409, "relink_mismatch",
-            f"replacement duration {new_dur:.2f}s does not match the registered clip "
-            f"({old_dur:.2f}s) - refusing to substitute another file",
-        )
-    old_w, old_h = int(old.get("width") or 0), int(old.get("height") or 0)
-    if old_w and old_h and (int(entry.get("width") or 0), int(entry.get("height") or 0)) != (old_w, old_h):
-        raise error(
-            409, "relink_mismatch",
-            f"replacement resolution {entry.get('width')}x{entry.get('height')} does not match "
-            f"the registered clip ({old_w}x{old_h}) - refusing to substitute another file",
+            "replacement does not match the registered clip: " + "; ".join(mismatches)
+            + " - refusing to substitute another file",
         )
 
     asset.managed_path = str(src)
     asset.original_path = str(src)
     asset.storage_mode = "linked"
     asset.size_bytes = src.stat().st_size
+    asset.fingerprint = fingerprint_for(src)
     asset.probe_json = json.dumps(entry)
     asset.has_audio = 1 if entry.get("has_audio") else 0
     asset.missing_since = None

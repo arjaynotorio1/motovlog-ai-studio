@@ -38,7 +38,16 @@ def put_plan(
     db: Session = Depends(get_db),
 ):
     project = get_project_or_404(project_id, db)
-    data = body.get("doc") if isinstance(body, dict) and isinstance(body.get("doc"), dict) else body
+    expected_revision = None
+    if isinstance(body, dict) and isinstance(body.get("doc"), dict):
+        data = body.get("doc")
+        if body.get("expected_revision") is not None:
+            try:
+                expected_revision = int(body["expected_revision"])
+            except (TypeError, ValueError):
+                raise error(422, "invalid_revision", "expected_revision must be an integer")
+    else:
+        data = body
     try:
         doc = PlanDoc.model_validate(data)
     except ValidationError as exc:
@@ -54,7 +63,14 @@ def put_plan(
         service.validate_references(doc, service.asset_info(db, project), service.music_info(project))
     except PlanError as exc:
         raise error(422, "invalid_references", str(exc))
-    return service.save_doc(db, project, doc.aspect, doc, source="edit")
+    try:
+        return service.save_doc(
+            db, project, doc.aspect, doc, source="edit",
+            expected_revision=expected_revision,
+            actor=str((body.get("actor") if isinstance(body, dict) else None) or "user"),
+        )
+    except service.RevisionConflict as exc:
+        raise error(409, "revision_conflict", str(exc))
 
 
 @router.post("/undo")

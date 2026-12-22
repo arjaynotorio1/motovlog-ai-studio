@@ -14,6 +14,7 @@ import {
   clone,
   compatibleTrack,
   displayTracks,
+  findClip,
   fmtTime,
   linkedClips,
   resolveStart,
@@ -88,6 +89,16 @@ interface TimelineProps {
   onDropAsset: (assetId: string, trackId: string | null, t: number) => void
   onDropMusic: (file: string, trackId: string | null, t: number) => void
   onEditTitle: (clipId: string) => void
+  onTrackPatch?: (trackId: string, patch: Partial<Track>, label?: string) => void
+  onMoveTrack?: (trackId: string, dir: -1 | 1) => void
+  onRippleDelete?: (clipId: string) => void
+  onCopyClip?: (clipId: string) => void
+  onPasteClip?: () => void
+  onDetachLink?: (clipId: string) => void
+  onSetClipSpeed?: (clipId: string, speed: number) => void
+  onSetClipVolume?: (clipId: string, volume: number) => void
+  canPaste?: boolean
+  onOpenPanel?: (panel: 'media' | 'audio' | 'titles' | 'transitions' | 'effects') => void
 }
 
 function IconBtn({
@@ -146,6 +157,16 @@ export default function Timeline(props: TimelineProps) {
     onDropAsset,
     onDropMusic,
     onEditTitle,
+    onTrackPatch,
+    onMoveTrack,
+    onRippleDelete,
+    onCopyClip,
+    onPasteClip,
+    onDetachLink,
+    onSetClipSpeed,
+    onSetClipVolume,
+    canPaste,
+    onOpenPanel,
   } = props
 
   const [pxPerSec, setPxPerSec] = useState(32)
@@ -154,6 +175,10 @@ export default function Timeline(props: TimelineProps) {
   const [dragOverTrack, setDragOverTrack] = useState<string | null>(null)
   const [addTrackOpen, setAddTrackOpen] = useState(false)
   const [scrubbing, setScrubbing] = useState(false)
+  const [snapEnabled, setSnapEnabled] = useState(true)
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; clipId: string } | null>(null)
+  const snapEnabledRef = useRef(snapEnabled)
+  snapEnabledRef.current = snapEnabled
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const lanesRef = useRef<HTMLDivElement | null>(null)
@@ -368,7 +393,7 @@ export default function Timeline(props: TimelineProps) {
       const primary = cur.entries[0]
       const pClip = primary.clip
       const dxSec = (ev.clientX - cur.startX) / px
-      const threshold = 8 / px
+      const threshold = snapEnabledRef.current ? 8 / px : 0
       const groupIds = new Set(cur.entries.map((en) => en.clip.id))
       const cands = snapCandidates(dNow, groupIds, timeRef.current)
       const ov: Record<string, ClipOverride> = {}
@@ -592,6 +617,12 @@ export default function Timeline(props: TimelineProps) {
         data-clip-id={clip.id}
         title={`${clipLabel(clip)} · ${fmtTime(start)} → ${fmtTime(start + dur)}`}
         onPointerDown={(e) => beginClipGesture(e, track, clip, 'move')}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          onSelectClip(clip.id)
+          setContextMenu({ x: e.clientX, y: e.clientY, clipId: clip.id })
+        }}
         onDoubleClick={(e) => {
           if (clip.kind === 'title') {
             e.stopPropagation()
@@ -640,7 +671,7 @@ export default function Timeline(props: TimelineProps) {
     const musicFile = e.dataTransfer.getData('application/x-music')
     const px = pxRef.current
     let t = xToTime(e.clientX)
-    const s = snapTime(t, snapCandidates(docRef.current, new Set(), timeRef.current), 8 / px)
+    const s = snapTime(t, snapCandidates(docRef.current, new Set(), timeRef.current), snapEnabledRef.current ? 8 / px : 0)
     t = Math.max(0, s.snapped ? s.time : round3(t))
     if (assetId) onDropAsset(assetId, compatibleTrack(track, 'media') ? track.id : null, t)
     if (musicFile) onDropMusic(musicFile, compatibleTrack(track, 'music') ? track.id : null, t)
@@ -701,7 +732,17 @@ export default function Timeline(props: TimelineProps) {
           )}
         </div>
         <div className="nle-spacer" />
+        <button
+          type="button"
+          className={`nle-tl-text-btn ${snapEnabled ? 'active' : ''}`}
+          onClick={() => setSnapEnabled((v) => !v)}
+          title={snapEnabled ? 'Snapping on' : 'Snapping off'}
+          aria-pressed={snapEnabled}
+        >
+          Snap {snapEnabled ? 'on' : 'off'}
+        </button>
         <div className="nle-zoom">
+          <span className="nle-muted nle-tiny">{Math.round((pxPerSec / 32) * 100)}%</span>
           <button type="button" className="nle-icon-btn" onClick={() => setPxPerSec((p) => Math.max(6, p / 1.25))} aria-label="Zoom out" title="Zoom out">−</button>
           <input
             type="range"
@@ -725,7 +766,10 @@ export default function Timeline(props: TimelineProps) {
           {tracks.map((track) => (
             <div key={track.id} className="nle-track-head" style={{ height: trackRowHeight(track) }}>
               <span className={`nle-track-badge kind-${track.kind}`}>{trackLabel(track)}</span>
-              <span className="nle-track-name" title={track.name}>{trackDisplayName(track)}</span>
+              <span className="nle-track-name" title={`${track.name} ? double-click to rename`} onDoubleClick={() => {
+                const next = window.prompt('Rename track', track.name)
+                if (next && next.trim()) onTrackPatch?.(track.id, { name: next.trim().slice(0, 120) }, 'Rename track')
+              }}>{trackDisplayName(track)}</span>
               <span className="nle-track-actions">
                 {track.kind === 'audio_camera' || track.kind === 'audio_music' ? (
                   <>
@@ -773,6 +817,13 @@ export default function Timeline(props: TimelineProps) {
                     D
                   </button>
                 )}
+                {track.kind.startsWith('audio') && (
+                  <button type="button" className={`nle-mini-btn ${track.solo ? 'on' : ''}`} title={track.solo ? 'Solo off' : 'Solo track'} aria-label="Solo track" onClick={() => onTrackPatch?.(track.id, { solo: !track.solo }, 'Solo track')}>S</button>
+                )}
+                <button type="button" className={`nle-mini-btn ${track.locked ? 'on' : ''}`} title={track.locked ? 'Unlock track' : 'Lock track'} aria-label="Lock track" onClick={() => onTrackPatch?.(track.id, { locked: !track.locked }, 'Lock track')}>L</button>
+                <button type="button" className="nle-mini-btn" title="Cycle track height" aria-label="Cycle track height" onClick={() => onTrackPatch?.(track.id, { height: track.height === 88 ? 58 : track.height === 58 ? 40 : 88 }, 'Resize track')}>H</button>
+                <button type="button" className="nle-mini-btn" title="Move track up" aria-label="Move track up" onClick={() => onMoveTrack?.(track.id, -1)}>^</button>
+                <button type="button" className="nle-mini-btn" title="Move track down" aria-label="Move track down" onClick={() => onMoveTrack?.(track.id, 1)}>v</button>
                 <button
                   type="button"
                   className="nle-mini-btn nle-rm-track"
@@ -780,7 +831,7 @@ export default function Timeline(props: TimelineProps) {
                   aria-label="Remove track"
                   onClick={() => onRemoveTrack(track.id)}
                 >
-                  ×
+                  x
                 </button>
               </span>
             </div>
@@ -864,11 +915,62 @@ export default function Timeline(props: TimelineProps) {
           </div>
         </div>
       </div>
+
+      {contextMenu && (() => {
+        const ref = findClip(doc, contextMenu.clipId)
+        if (!ref) return null
+        const clip = ref.clip
+        const close = () => setContextMenu(null)
+        const group = 'link_group' in clip ? (clip as any).link_group : null
+        return (
+          <>
+            <div className="nle-context-backdrop" onMouseDown={close} onContextMenu={(e) => { e.preventDefault(); close() }} />
+            <div className="nle-context-menu" style={{ left: contextMenu.x, top: contextMenu.y }} role="menu">
+              <button type="button" role="menuitem" onClick={() => { onCopyClip?.(clip.id); close() }}>Copy</button>
+              <button type="button" role="menuitem" disabled={!canPaste} onClick={() => { onPasteClip?.(); close() }}>Paste</button>
+              <button type="button" role="menuitem" onClick={() => { onDuplicate(); close() }}>Duplicate</button>
+              <button type="button" role="menuitem" onClick={() => { onSplit(); close() }}>Split at playhead</button>
+              <button type="button" role="menuitem" onClick={() => { onDeleteClip(); close() }}>Delete (lift)</button>
+              <button type="button" role="menuitem" onClick={() => { onRippleDelete?.(clip.id); close() }}>Ripple delete</button>
+              {(clip.kind === 'media' || clip.kind === 'audio') && (
+                <button type="button" role="menuitem" onClick={() => { onDetachLink?.(clip.id); close() }}>{group ? 'Detach audio/video' : 'Link audio/video'}</button>
+              )}
+              {clip.kind !== 'title' && (
+                <button type="button" role="menuitem" onClick={() => {
+                  const raw = window.prompt('Speed multiplier (0.25 - 4.0)', String(clip.speed || 1))
+                  if (raw != null) {
+                    const sp = Number(raw)
+                    if (Number.isFinite(sp) && sp >= 0.25 && sp <= 4) onSetClipSpeed?.(clip.id, sp)
+                  }
+                  close()
+                }}>Speed?</button>
+              )}
+              {clip.kind !== 'title' && (
+                <button type="button" role="menuitem" onClick={() => {
+                  const raw = window.prompt('Clip volume (0 - 3)', String((clip as any).volume ?? 1))
+                  if (raw != null) {
+                    const vol = Number(raw)
+                    if (Number.isFinite(vol)) onSetClipVolume?.(clip.id, Math.max(0, Math.min(3, vol)))
+                  }
+                  close()
+                }}>Volume?</button>
+              )}
+              <button type="button" role="menuitem" onClick={() => { onOpenPanel?.('effects'); close() }}>Add effect / Transform</button>
+              {clip.kind === 'media' && <button type="button" role="menuitem" onClick={() => { onOpenPanel?.('transitions'); close() }}>Add transition</button>}
+              <button type="button" role="menuitem" onClick={() => {
+                window.alert(`${clip.kind} clip\nstart ${clip.timeline_start_s.toFixed(2)}s ? duration ${clip.duration_s.toFixed(2)}s${'in_s' in clip ? ` ? source in ${((clip as any).in_s).toFixed(2)}s` : ''}${clip.speed ? ` ? speed ${clip.speed}x` : ''}`)
+                close()
+              }}>Properties</button>
+            </div>
+          </>
+        )
+      })()}
     </div>
   )
 }
 
 function trackRowHeight(track: Track): number {
+  if (track.height && track.height >= 36) return track.height
   if (track.kind === 'title') return 40
   if (track.kind === 'audio_camera' || track.kind === 'audio_music') return 46
   return 58

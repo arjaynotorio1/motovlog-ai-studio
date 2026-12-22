@@ -10,12 +10,52 @@ class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     platform: str = "instagram_reels"
     duration_s: float = Field(default=45.0, gt=0, le=90)
+    aspect: str = "9:16"
+    fps: int = Field(default=30, ge=24, le=60)
+    data_root: Optional[str] = None
+    starter_media_path: Optional[str] = None
 
     @field_validator("platform")
     @classmethod
     def _platform(cls, v: str) -> str:
         if v not in PLATFORMS:
             raise ValueError(f"platform must be one of {sorted(PLATFORMS)}")
+        return v
+
+    @field_validator("aspect")
+    @classmethod
+    def _aspect(cls, v: str) -> str:
+        if v not in ("9:16", "16:9"):
+            raise ValueError("aspect must be '9:16' or '16:9'")
+        return v
+
+    @field_validator("fps")
+    @classmethod
+    def _fps(cls, v: int) -> int:
+        if v not in (24, 25, 30, 50, 60):
+            raise ValueError("fps must be one of 24, 25, 30, 50, 60")
+        return v
+
+
+class ProjectUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    platform: Optional[str] = None
+    duration_s: Optional[float] = Field(default=None, gt=0, le=90)
+    active_aspect: Optional[str] = None
+    settings: Optional[dict] = None
+
+    @field_validator("platform")
+    @classmethod
+    def _platform(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in PLATFORMS:
+            raise ValueError(f"platform must be one of {sorted(PLATFORMS)}")
+        return v
+
+    @field_validator("active_aspect")
+    @classmethod
+    def _aspect(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v not in ("9:16", "16:9"):
+            raise ValueError("aspect must be '9:16' or '16:9'")
         return v
 
 
@@ -27,6 +67,9 @@ class ProjectOut(BaseModel):
     platform: str
     duration_s: float
     root_path: str
+    archived_at: Optional[str] = None
+    settings: dict = {}
+    active_aspect: str = "9:16"
     created_at: str
     updated_at: str
 
@@ -41,6 +84,7 @@ class MediaAssetOut(BaseModel):
     missing: bool = False
     kind: str
     size_bytes: int
+    fingerprint: Optional[str] = None
     probe: Optional[dict] = None
     has_audio: Optional[bool] = None
     warnings: list[str] = []
@@ -138,12 +182,20 @@ class JobCreate(BaseModel):
 class ApprovalCreate(BaseModel):
     decision: str
     notes: Optional[str] = None
+    revision_id: Optional[int] = None
+    actor: str = "user"
 
     @field_validator("decision")
     @classmethod
     def _decision(cls, v: str) -> str:
         if v not in {"approved", "rejected"}:
             raise ValueError("decision must be 'approved' or 'rejected'")
+        return v
+
+    @field_validator("actor")
+    @classmethod
+    def _actor(cls, v: str) -> str:
+        v = (v or "user").strip()[:80] or "user"
         return v
 
 
@@ -157,6 +209,8 @@ class ApprovalOut(BaseModel):
     artifact_size: Optional[int] = None
     current_size: Optional[int] = None
     file_status: str = "unknown"
+    revision_id: Optional[int] = None
+    actor: str = "user"
     created_at: str
 
 
@@ -173,6 +227,9 @@ class ProviderOut(BaseModel):
     enabled: bool
     configured: bool = False
     api_key_set: bool = False
+    timeout_s: float = 60.0
+    max_retries: int = 1
+    supports_vision: bool = True
     updated_at: Optional[str] = None
 
 
@@ -180,6 +237,8 @@ class ProviderUpdate(BaseModel):
     base_url: Optional[str] = None
     model: Optional[str] = None
     enabled: Optional[bool] = None
+    timeout_s: Optional[float] = Field(default=None, gt=0, le=300)
+    max_retries: Optional[int] = Field(default=None, ge=0, le=5)
     api_key: Optional[str] = Field(default=None, description="stored to the OS credential store; never returned")
     clear_key: bool = False
 
@@ -200,6 +259,8 @@ class JobOut(BaseModel):
     finished_at: Optional[str] = None
     cancel_requested: bool = False
     error: Optional[str] = None
+    revision_id: Optional[int] = None
+    progress: int = 0
     stages: list[StageRunOut] = []
 
 
@@ -210,6 +271,8 @@ class ArtifactOut(BaseModel):
     type: str
     path: str
     validation: str
+    revision_id: Optional[int] = None
+    source_artifact_id: Optional[str] = None
     created_at: str
 
 

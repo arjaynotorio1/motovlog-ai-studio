@@ -8,7 +8,7 @@ from .config import settings
 from .db import Base, engine
 from .jobs import runner
 from .jobs import scheduler
-from .api import routes_artifacts, routes_chat, routes_edit_plan, routes_health, routes_jobs, routes_media, routes_media_ext, routes_projects, routes_publish, routes_settings
+from .api import routes_artifacts, routes_chat, routes_edit_plan, routes_health, routes_jobs, routes_media, routes_media_ext, routes_projects, routes_publish, routes_settings, routes_system
 
 
 @asynccontextmanager
@@ -61,6 +61,7 @@ app.include_router(routes_edit_plan.router)
 app.include_router(routes_jobs.router)
 app.include_router(routes_artifacts.router)
 app.include_router(routes_settings.router)
+app.include_router(routes_system.router)
 app.include_router(routes_chat.router)
 app.include_router(routes_publish.router)
 

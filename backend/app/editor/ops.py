@@ -435,12 +435,16 @@ def apply_operations(
                 if trk is None:
                     warn(idx, "track not found")
                     continue
-                for fld in ("muted", "hidden", "locked", "duck"):
+                for fld in ("muted", "hidden", "locked", "duck", "solo"):
                     if fld in raw and raw[fld] is not None:
                         setattr(trk, fld, bool(raw[fld]))
                 for fld in ("volume", "opacity"):
                     if fld in raw and raw[fld] is not None:
                         setattr(trk, fld, max(0.0, min(3.0, float(raw[fld]))))
+                if raw.get("order") is not None:
+                    trk.order = max(0, int(raw["order"]))
+                if raw.get("height") is not None:
+                    trk.height = max(36, min(160, int(raw["height"])))
                 if raw.get("name"):
                     trk.name = str(raw["name"])[:120]
                 applied.append(f"Update track '{trk.name or trk.kind}'")
@@ -505,6 +509,24 @@ def apply_operations(
                     continue
                 trk.clips.append(clip)
                 applied.append(f"Add music '{fname}' at {_fmt(start)} for {_fmt(dur)}")
+
+            elif op == "set_speed":
+                cid = str(raw.get("clip_id") or "")
+                found = _find_clip(doc, cid)
+                if not found:
+                    warn(idx, f"clip '{cid}' not found")
+                    continue
+                _, clip = found
+                try:
+                    speed = float(raw.get("speed") or 1.0)
+                except (TypeError, ValueError):
+                    warn(idx, "set_speed requires numeric speed")
+                    continue
+                if not (0.25 <= speed <= 4.0):
+                    warn(idx, "speed must be within 0.25-4.0")
+                    continue
+                clip.speed = round(speed, 3)
+                applied.append(f"Set speed {speed:.2f}x on clip '{getattr(clip, 'name', '') or clip.id}'")
 
             elif op == "set_framing":
                 cur = doc.framing.model_dump()

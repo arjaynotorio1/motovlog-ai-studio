@@ -26,6 +26,9 @@ class Project(Base):
     duration_s: Mapped[float] = mapped_column(Float, nullable=False, default=45.0)
     root_path: Mapped[str] = mapped_column(Text, nullable=False)
     suite_project_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    archived_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    settings_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    active_aspect: Mapped[str] = mapped_column(Text, nullable=False, default="9:16")
     created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso)
     updated_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso, onupdate=utcnow_iso)
 
@@ -40,6 +43,7 @@ class MediaAsset(Base):
     storage_mode: Mapped[str] = mapped_column(Text, nullable=False, default="copy")
     kind: Mapped[str] = mapped_column(Text, nullable=False, default="footage")
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    fingerprint: Mapped[str | None] = mapped_column(Text, nullable=True)
     probe_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     has_audio: Mapped[int | None] = mapped_column(Integer, nullable=True)
     missing_since: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -61,6 +65,8 @@ class Job(Base):
     error_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     log_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     worker_pid: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    revision_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    progress: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 Index(
@@ -97,6 +103,8 @@ class Artifact(Base):
     type: Mapped[str] = mapped_column(Text, nullable=False)
     path: Mapped[str] = mapped_column(Text, nullable=False)
     validation: Mapped[str] = mapped_column(Text, nullable=False, default="unvalidated")
+    revision_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_artifact_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso)
 
 
@@ -110,6 +118,8 @@ class Approval(Base):
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     artifact_path: Mapped[str] = mapped_column(Text, nullable=False)
     artifact_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    revision_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actor: Mapped[str] = mapped_column(Text, nullable=False, default="user")
     created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso)
 
 
@@ -120,6 +130,8 @@ class ProviderConfig(Base):
     base_url: Mapped[str] = mapped_column(Text, nullable=False)
     model: Mapped[str] = mapped_column(Text, nullable=False)
     enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    timeout_s: Mapped[float] = mapped_column(Float, nullable=False, default=60.0)
+    max_retries: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso, onupdate=utcnow_iso)
 
 
@@ -184,6 +196,9 @@ class EditPlanRevision(Base):
     doc_json: Mapped[str] = mapped_column(Text, nullable=False)
     source: Mapped[str] = mapped_column(Text, nullable=False, default="edit")
     label: Mapped[str | None] = mapped_column(Text, nullable=True)
+    parent_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actor: Mapped[str] = mapped_column(Text, nullable=False, default="user")
+    ops_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso)
 
     __table_args__ = (UniqueConstraint("project_id", "aspect", "revision", name="uq_edit_plan_revision"),)

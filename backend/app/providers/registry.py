@@ -13,6 +13,7 @@ class ProviderDef:
     default_model: str
     key_url: str
     notes: list[str] = field(default_factory=list)
+    supports_vision: bool = True
 
 
 PROVIDERS: dict[str, ProviderDef] = {

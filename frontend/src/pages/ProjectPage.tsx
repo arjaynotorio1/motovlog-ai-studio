@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Job, MediaAsset, MusicFile, Project } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog'
@@ -11,6 +11,7 @@ import Timeline from '../editor/Timeline'
 import type {
   Aspect,
   AudioClip,
+  Clip,
   ClipRef,
   Effect,
   Framing,
@@ -99,6 +100,8 @@ function ensureTrack(doc: PlanDoc, kind: TrackKind): Track {
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const reviewNote = searchParams.get('review_notes') || '' 
   const [project, setProject] = useState<Project | null>(null)
   const [loadError, setLoadError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -125,6 +128,7 @@ export default function ProjectPage() {
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null)
   const [time, setTime] = useState(0)
   const [playing, setPlaying] = useState(false)
+  const [playbackRate, setPlaybackRate] = useState(1)
 
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -132,6 +136,16 @@ export default function ProjectPage() {
   const [uploadingMusic, setUploadingMusic] = useState(false)
   const [rendering, setRendering] = useState(false)
   const [renderJob, setRenderJob] = useState<Job | null>(null)
+
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false)
+  const [projectSettingsOpen, setProjectSettingsOpen] = useState(false)
+  const [editName, setEditName] = useState('')
+  const [editPlatform, setEditPlatform] = useState('instagram_reels')
+  const [editDuration, setEditDuration] = useState(45)
+  const [savingProject, setSavingProject] = useState(false)
+  const [leftW, setLeftW] = useState(() => Number(window.localStorage.getItem('studio.editor.leftW') || 278))
+  const [rightW, setRightW] = useState(() => Number(window.localStorage.getItem('studio.editor.rightW') || 336))
+  const [directorCollapsed, setDirectorCollapsed] = useState(() => window.localStorage.getItem('studio.editor.directorCollapsed') === '1')
 
   const [assetToDelete, setAssetToDelete] = useState<MediaAsset | null>(null)
   const [assetDeleting, setAssetDeleting] = useState(false)
@@ -245,7 +259,7 @@ export default function ProjectPage() {
       const aspectForSave = next.aspect
       saveChain.current = saveChain.current.then(async () => {
         try {
-          const res = await api.putEditPlan(id, aspectForSave, next)
+          const res = await api.putEditPlan(id, aspectForSave, next, cursorRef.current)
           if (docRef.current === next) {
             setCursor(res.cursor)
             setMaxRevision(res.max_revision)
@@ -253,14 +267,16 @@ export default function ProjectPage() {
           setSavedAt(Date.now())
           setSaveState('saved')
         } catch (e: any) {
-          setError(`Save failed: ${e.message || 'unknown error'}`)
-          setSaveState('error')
+          const conflict = e?.code === 'revision_conflict'
+          setError(conflict ? 'Timeline changed elsewhere ? reloaded the latest revision.' : `Save failed: ${e.message || 'unknown error'}`)
+          setSaveState(conflict ? 'saved' : 'error')
           try {
             const fresh = await api.getEditPlan(id, aspectRef.current)
             docRef.current = fresh.doc
             setDocState(fresh.doc)
             setCursor(fresh.cursor)
             setMaxRevision(fresh.max_revision)
+            setSavedAt(Date.now())
           } catch {
             /* ignore */
           }
@@ -315,6 +331,9 @@ export default function ProjectPage() {
     setAspect(next)
   }
 
+  const rateRef = useRef(1)
+  rateRef.current = playbackRate
+
   const togglePlay = useCallback(() => {
     const d = docRef.current
     if (!d) return
@@ -332,7 +351,7 @@ export default function ProjectPage() {
     let raf = 0
     let last = performance.now()
     const tick = (now: number) => {
-      const dt = Math.min(0.25, (now - last) / 1000)
+      const dt = Math.min(0.25, (now - last) / 1000) * rateRef.current
       last = now
       const d = docRef.current
       const dur = d ? timelineDuration(d) : 0
@@ -821,6 +840,181 @@ export default function ProjectPage() {
     [commitDoc],
   )
 
+  const handleResetEffects = useCallback(
+    (clipId: string) => {
+      const d = docRef.current
+      if (!d) return
+      const next = clone(d)
+      const ref = findClip(next, clipId)
+      if (!ref || ref.clip.kind !== 'media') return
+      const clip = ref.clip as MediaClip
+      if (clip.effects.length === 0) return
+      clip.effects = []
+      commitDoc(next, 'Reset all effects')
+    },
+    [commitDoc],
+  )
+
+  const handleUpdateMusicClip = useCallback(
+    (clipId: string, patch: Record<string, unknown>, label: string) => {
+      const d = docRef.current
+      if (!d) return
+      const next = clone(d)
+      const ref = findClip(next, clipId)
+      if (!ref || ref.clip.kind !== 'music') return
+      const clip = ref.clip as MusicClip
+      if (typeof patch.volume === 'number') clip.volume = Math.max(0, Math.min(3, patch.volume))
+      if (typeof patch.fade_in_s === 'number') clip.fade_in_s = Math.max(0, Math.min(10, patch.fade_in_s))
+      if (typeof patch.fade_out_s === 'number') clip.fade_out_s = Math.max(0, Math.min(10, patch.fade_out_s))
+      commitDoc(next, label)
+    },
+    [commitDoc],
+  )
+
+
+  const clipboardRef = useRef<{ clip: Clip; trackKind: TrackKind } | null>(null)
+
+  const handleCopyClip = useCallback((clipId: string) => {
+    const d = docRef.current
+    if (!d) return
+    const ref = findClip(d, clipId)
+    if (!ref) return
+    clipboardRef.current = { clip: clone(ref.clip), trackKind: ref.track.kind }
+    setNotice(`Copied ${ref.clip.kind} clip.`)
+  }, [])
+
+  const handlePasteClip = useCallback(() => {
+    const d = docRef.current
+    const cb = clipboardRef.current
+    if (!d || !cb) return
+    const next = clone(d)
+    const start = Math.max(0, Math.round(timeRef.current * 1000) / 1000)
+    let track = next.tracks.find((t) => t.kind === cb.trackKind) || null
+    if (!track) {
+      track = { id: newId('trk'), kind: cb.trackKind, name: defaultTrackName(next, cb.trackKind), locked: false, hidden: false, muted: false, volume: 1, opacity: 1, duck: false, clips: [] }
+      next.tracks.push(track)
+    }
+    if (track.locked) { setError('Track is locked.'); return }
+    const copy = clone(cb.clip) as Clip
+    copy.id = newId('clp')
+    ;(copy as any).link_group = null
+    const dur = copy.duration_s
+    const rt = resolveStart(track, new Set(), start, dur)
+    if (rt == null) { setError('No free space at the playhead on that track.'); return }
+    copy.timeline_start_s = round3(rt)
+    track.clips.push(copy)
+    commitDoc(next, 'Paste clip')
+    setSelectedClipId(copy.id)
+  }, [commitDoc])
+
+  const handleRippleDelete = useCallback((clipId: string) => {
+    const d = docRef.current
+    if (!d) return
+    const ref = findClip(d, clipId)
+    if (!ref) return
+    const next = clone(d)
+    const targetRef = findClip(next, clipId)
+    if (!targetRef) return
+    const group = (targetRef.clip as MediaClip | AudioClip).link_group
+    const removedByTrack = new Map<string, { start: number; dur: number }[]>()
+    for (const trk of next.tracks) {
+      const toRemove = trk.clips.filter((c) => c.id === clipId || (!!group && (c as any).link_group === group))
+      if (!toRemove.length) continue
+      const spans = toRemove.map((c) => ({ start: c.timeline_start_s, dur: c.duration_s }))
+      trk.clips = trk.clips.filter((c) => !toRemove.some((x) => x.id === c.id))
+      for (const c of trk.clips) {
+        for (const sp of spans) {
+          if (c.timeline_start_s >= sp.start + sp.dur - 1e-6) c.timeline_start_s = round3(Math.max(0, c.timeline_start_s - sp.dur))
+        }
+      }
+      removedByTrack.set(trk.id, spans)
+    }
+    setSelectedClipId(null)
+    commitDoc(next, 'Ripple delete clip')
+  }, [commitDoc])
+
+  const handleDetachLink = useCallback((clipId: string) => {
+    const d = docRef.current
+    if (!d) return
+    const ref = findClip(d, clipId)
+    if (!ref) return
+    const next = clone(d)
+    const nref = findClip(next, clipId)
+    if (!nref) return
+    const group = (nref.clip as MediaClip | AudioClip).link_group
+    if (group) {
+      for (const trk of next.tracks) for (const c of trk.clips) {
+        if ((c as any).link_group === group) (c as any).link_group = null
+      }
+      commitDoc(next, 'Detach audio/video link')
+      return
+    }
+    // link a media clip with the overlapping camera-audio clip using the same asset
+    if (nref.clip.kind !== 'media') return
+    const m = nref.clip as MediaClip
+    const cam = next.tracks.find((trk) => trk.kind === 'audio_camera')
+    const match = cam?.clips.find((c) => c.kind === 'audio' && (c as AudioClip).asset_id === m.asset_id && Math.abs(c.timeline_start_s - m.timeline_start_s) < 0.25)
+    if (!match) { setError('No matching camera-audio clip to link.'); return }
+    const lg = newId('lg')
+    ;(m as any).link_group = lg
+    ;(match as any).link_group = lg
+    commitDoc(next, 'Link audio/video clips')
+  }, [commitDoc])
+
+  const handleSetClipSpeed = useCallback((clipId: string, speed: number) => {
+    const d = docRef.current
+    if (!d) return
+    const next = clone(d)
+    const ref = findClip(next, clipId)
+    if (!ref) return
+    const s = Math.max(0.25, Math.min(4, Math.round(speed * 100) / 100))
+    if (ref.clip.kind === 'media' || ref.clip.kind === 'audio') {
+      const srcDur = assetDur[ref.clip.asset_id] || 0
+      if (srcDur > 0 && ref.clip.in_s + ref.clip.duration_s * s > srcDur + 0.2) {
+        setError(`Speed ${s}x would exceed the source clip length.`)
+        return
+      }
+    }
+    ref.clip.speed = s
+    commitDoc(next, `Set clip speed ${s}x`)
+  }, [assetDur, commitDoc])
+
+  const handleClipVolume = useCallback((clipId: string, volume: number) => {
+    const d = docRef.current
+    if (!d) return
+    const next = clone(d)
+    const ref = findClip(next, clipId)
+    if (!ref || !('volume' in ref.clip)) return
+    ;(ref.clip as any).volume = Math.max(0, Math.min(3, volume))
+    commitDoc(next, 'Set clip volume')
+  }, [commitDoc])
+
+  const handleTrackPatch = useCallback((trackId: string, patch: Partial<Track>, label = 'Update track') => {
+    const d = docRef.current
+    if (!d) return
+    const next = clone(d)
+    const trk = next.tracks.find((x) => x.id === trackId)
+    if (!trk) return
+    Object.assign(trk, patch)
+    commitDoc(next, label)
+  }, [commitDoc])
+
+  const handleMoveTrack = useCallback((trackId: string, dir: -1 | 1) => {
+    const d = docRef.current
+    if (!d) return
+    const next = clone(d)
+    const idx = next.tracks.findIndex((x) => x.id === trackId)
+    if (idx < 0) return
+    const kind = next.tracks[idx].kind
+    let target = idx + dir
+    while (target >= 0 && target < next.tracks.length && next.tracks[target].kind !== kind) target += dir
+    if (target < 0 || target >= next.tracks.length) return
+    const tmp = next.tracks[idx]
+    next.tracks[idx] = next.tracks[target]
+    next.tracks[target] = tmp
+    commitDoc(next, 'Reorder track')
+  }, [commitDoc])
+
   const handleFramingCommit = useCallback(
     (patch: Partial<Framing>) => {
       const d = docRef.current
@@ -906,6 +1100,32 @@ export default function ProjectPage() {
     [commitDoc],
   )
 
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('studio.editor.leftW', String(leftW))
+      window.localStorage.setItem('studio.editor.rightW', String(rightW))
+      window.localStorage.setItem('studio.editor.directorCollapsed', directorCollapsed ? '1' : '0')
+    } catch { /* ignore */ }
+  }, [leftW, rightW, directorCollapsed])
+
+  const beginResize = (side: 'left' | 'right') => (e: React.PointerEvent) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startL = leftW
+    const startR = rightW
+    const move = (ev: PointerEvent) => {
+      if (side === 'left') setLeftW(Math.max(210, Math.min(460, startL + (ev.clientX - startX))))
+      else setRightW(Math.max(280, Math.min(620, startR - (ev.clientX - startX))))
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+
   const handleRender = useCallback(async () => {
     if (!id) return
     const d = docRef.current
@@ -950,6 +1170,72 @@ export default function ProjectPage() {
     }, 1500)
     return () => clearInterval(t)
   }, [renderJob?.id, renderJob?.status]) // eslint-disable-line react-hooks/exhaustive-deps
+
+
+  useEffect(() => {
+    if (!id || !renderJob || !['queued', 'running'].includes(renderJob.status)) return
+    if (typeof EventSource === 'undefined') return
+    const es = new EventSource(`/api/projects/${id}/events/stream`)
+    es.addEventListener('jobs', async (ev: MessageEvent) => {
+      try {
+        const rows = JSON.parse(ev.data) as { id: string }[]
+        if (rows.some((r) => r.id === renderJob.id)) {
+          const j = await api.getJob(renderJob.id)
+          setRenderJob(j)
+        }
+      } catch { /* polling fallback */ }
+    })
+    return () => es.close()
+  }, [id, renderJob?.id, renderJob?.status]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const openProjectSettings = () => {
+    if (!project) return
+    setEditName(project.name)
+    setEditPlatform(project.platform)
+    setEditDuration(project.duration_s)
+    setProjectMenuOpen(false)
+    setProjectSettingsOpen(true)
+  }
+
+  const saveProjectSettings = async () => {
+    if (!id || !project) return
+    setSavingProject(true)
+    try {
+      const updated = await api.updateProject(id, {
+        name: editName.trim() || project.name,
+        platform: editPlatform,
+        duration_s: editDuration,
+      })
+      setProject(updated)
+      setProjectSettingsOpen(false)
+      setNotice('Project settings saved.')
+    } catch (e: any) {
+      setError(e.message || 'Could not save project settings')
+    } finally {
+      setSavingProject(false)
+    }
+  }
+
+  const cancelRenderJob = async () => {
+    if (!renderJob) return
+    try {
+      await api.cancelJob(renderJob.id)
+      setRenderJob(await api.getJob(renderJob.id))
+    } catch (e: any) {
+      setError(e.message)
+    }
+  }
+
+  const retryRenderJob = async () => {
+    if (!renderJob) return
+    try {
+      const nj = await api.retryJob(renderJob.id)
+      setRenderJob(nj)
+      setNotice('Render retry queued.')
+    } catch (e: any) {
+      setError(e.message)
+    }
+  }
 
   useEffect(() => {
     if (!notice) return
@@ -1117,6 +1403,35 @@ export default function ProjectPage() {
             9:16
           </button>
         </div>
+        <div className="nle-project-menu-wrap">
+          <button
+            type="button"
+            className="nle-icon-btn"
+            onClick={() => setProjectMenuOpen((v) => !v)}
+            aria-label="Project menu"
+            aria-haspopup="menu"
+            aria-expanded={projectMenuOpen}
+            title="Project menu"
+          >
+            ⋯
+          </button>
+          {projectMenuOpen && (
+            <div className="nle-project-menu" role="menu">
+              <button type="button" role="menuitem" onClick={async () => {
+                setProjectMenuOpen(false)
+                const next = window.prompt('Rename project', project.name)
+                if (!next || !next.trim() || next.trim() === project.name) return
+                try { setProject((await api.updateProject(id!, { name: next.trim() })) as Project) } catch (e: any) { setError(e.message) }
+              }}>Rename</button>
+              <button type="button" role="menuitem" onClick={openProjectSettings}>Project settings</button>
+              <button type="button" role="menuitem" onClick={async () => {
+                setProjectMenuOpen(false)
+                try { const copy = await api.duplicateProject(id!); navigate(`/projects/${copy.id}`) } catch (e: any) { setError(e.message) }
+              }}>Duplicate project</button>
+              <button type="button" role="menuitem" onClick={() => navigate('/')}>Close editor</button>
+            </div>
+          )}
+        </div>
         <button
           type="button"
           className="nle-render-btn"
@@ -1124,7 +1439,7 @@ export default function ProjectPage() {
           disabled={rendering || !currentDoc || duration <= 0.05}
           title="Render the open aspect version with the timeline renderer"
         >
-          {rendering ? 'Starting…' : renderJob && ['queued', 'running'].includes(renderJob.status) ? 'Rendering…' : 'Render'}
+          {rendering ? 'Starting?' : renderJob && ['queued', 'running'].includes(renderJob.status) ? 'Rendering?' : 'Render'}
         </button>
       </header>
 
@@ -1141,6 +1456,19 @@ export default function ProjectPage() {
             <Link to="/approvals" className="nle-banner-link">Open Review &amp; Export →</Link>
           )}
           <button type="button" className="nle-icon-btn" onClick={() => setNotice('')} aria-label="Dismiss notice">×</button>
+        </div>
+      )}
+      {assets.some((a) => a.missing) && (
+        <div className="nle-banner error" role="alert">
+          <span>
+            Missing original media: {assets.filter((a) => a.missing).map((a) => a.filename).join(', ')} ? relink in the Media panel.
+          </span>
+          <button type="button" className="nle-small-btn" onClick={() => setTab('media')}>Open Media / Relink</button>
+        </div>
+      )}
+      {reviewNote && (
+        <div className="nle-banner notice" role="status">
+          <span>Review notes: {reviewNote}</span>
         </div>
       )}
       {renderJob && (
@@ -1164,6 +1492,12 @@ export default function ProjectPage() {
             <Link to="/approvals" className="nle-banner-link">Review &amp; approve →</Link>
           )}
           {renderJob.status === 'failed' && <span className="nle-error-text">{renderJob.error?.slice(0, 160)}</span>}
+          {['queued', 'running'].includes(renderJob.status) && (
+            <button type="button" className="secondary btn-xs" onClick={cancelRenderJob}>Cancel</button>
+          )}
+          {['failed', 'cancelled'].includes(renderJob.status) && (
+            <button type="button" className="secondary btn-xs" onClick={retryRenderJob}>Retry</button>
+          )}
           <button type="button" className="nle-icon-btn nle-render-close" onClick={() => setRenderJob(null)} aria-label="Hide render status" title="Hide">×</button>
         </div>
       )}
@@ -1171,7 +1505,10 @@ export default function ProjectPage() {
       {!currentDoc ? (
         <div className="editor-fallback muted">Loading timeline…</div>
       ) : (
-        <div className="nle-grid">
+        <div
+          className="nle-grid nle-grid-resizable"
+          style={{ gridTemplateColumns: `${leftW}px 6px minmax(0, 1fr) 6px ${directorCollapsed ? 46 : rightW}px` }}
+        >
           <LeftPanel
             projectId={id!}
             tab={tab}
@@ -1202,7 +1539,10 @@ export default function ProjectPage() {
             onAddEffect={handleAddEffect}
             onUpdateEffect={handleUpdateEffect}
             onRemoveEffect={handleRemoveEffect}
+            onResetEffects={handleResetEffects}
+            onUpdateMusicClip={handleUpdateMusicClip}
           />
+          <div className="nle-splitter" role="separator" aria-orientation="vertical" aria-label="Resize media panel" onPointerDown={beginResize('left')} />
 
           <main className="nle-center">
             <PreviewStage
@@ -1211,6 +1551,8 @@ export default function ProjectPage() {
               doc={currentDoc}
               time={time}
               playing={playing}
+              playbackRate={playbackRate}
+              onPlaybackRateChange={setPlaybackRate}
               onSeek={(t) => setTime(Math.max(0, Math.min(t, duration)))}
               onTogglePlay={togglePlay}
               onFramingCommit={handleFramingCommit}
@@ -1241,8 +1583,19 @@ export default function ProjectPage() {
               onDropAsset={handleDropAsset}
               onDropMusic={handleDropMusic}
               onEditTitle={handleSelectTitleFromTimeline}
+              onTrackPatch={handleTrackPatch}
+              onMoveTrack={handleMoveTrack}
+              onRippleDelete={handleRippleDelete}
+              onCopyClip={handleCopyClip}
+              onPasteClip={handlePasteClip}
+              onDetachLink={handleDetachLink}
+              onSetClipSpeed={handleSetClipSpeed}
+              onSetClipVolume={handleClipVolume}
+              canPaste={true}
+              onOpenPanel={(p) => setTab(p)}
             />
           </main>
+          <div className="nle-splitter" role="separator" aria-orientation="vertical" aria-label="Resize Director panel" onPointerDown={beginResize('right')} />
 
           <DirectorPanel
             projectId={id!}
@@ -1252,10 +1605,37 @@ export default function ProjectPage() {
             onUndo={handleUndo}
             onJobCreated={refreshJobsFromDirector}
             onProjectDeleted={() => navigate('/')}
+            collapsed={directorCollapsed}
+            onToggleCollapse={() => setDirectorCollapsed((v) => !v)}
+            initialMessage={reviewNote}
           />
         </div>
       )}
 
+      {projectSettingsOpen && project && (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Project settings" onMouseDown={(e) => { if (e.target === e.currentTarget && !savingProject) setProjectSettingsOpen(false) }}>
+          <div className="modal-card">
+            <div className="modal-title">Project settings</div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <label className="editor-field">Project name<input value={editName} onChange={(e) => setEditName(e.target.value)} /></label>
+              <label className="editor-field">Platform
+                <select value={editPlatform} onChange={(e) => setEditPlatform(e.target.value)}>
+                  <option value="instagram_reels">Instagram Reels</option>
+                  <option value="youtube_shorts">YouTube Shorts</option>
+                  <option value="tiktok">TikTok</option>
+                  <option value="youtube">YouTube</option>
+                </select>
+              </label>
+              <label className="editor-field">Target duration (s)<input type="number" min={5} max={90} value={editDuration} onChange={(e) => setEditDuration(Number(e.target.value))} /></label>
+              <p className="muted small" style={{ margin: 0 }}>Project folder: <span className="mono">{project.root_path}</span></p>
+            </div>
+            <div className="row modal-actions">
+              <button type="button" className="secondary" onClick={() => setProjectSettingsOpen(false)} disabled={savingProject}>Cancel</button>
+              <button type="button" className="btn-primary" onClick={saveProjectSettings} disabled={savingProject}>{savingProject ? 'Saving?' : 'Save settings'}</button>
+            </div>
+          </div>
+        </div>
+      )}
       {assetToDelete && (
         <ConfirmDialog
           title={

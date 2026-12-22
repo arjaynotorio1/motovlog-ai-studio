@@ -16,6 +16,8 @@ EFFECT_RANGES: dict[str, tuple[float, float, float] | None] = {
     "grayscale": None,
     "blur": (0.0, 30.0, 4.0),
     "vignette": None,
+    "temperature": (-1.0, 1.0, 0.0),
+    "sharpen": (0.0, 5.0, 0.0),
 }
 HEX_COLOR = r"^#[0-9a-fA-F]{6}$"
 CLIP_KIND_FOR_TRACK = {
@@ -74,6 +76,7 @@ class ClipBase(Strict):
     id: str = Field(min_length=1, max_length=64)
     timeline_start_s: float = Field(ge=0.0, le=86400.0)
     duration_s: float = Field(gt=0.0, le=86400.0)
+    speed: float = Field(default=1.0, ge=0.25, le=4.0)
 
 
 class MediaClip(ClipBase):
@@ -107,6 +110,9 @@ class TitleStyle(Strict):
     background_opacity: float = Field(default=0.55, ge=0.0, le=1.0)
     position: Literal["center", "top", "bottom"] = "center"
     bold: bool = True
+    font: Literal["sans", "serif", "mono"] = "sans"
+    align: Literal["left", "center", "right"] = "center"
+    animation: Literal["none", "fade"] = "fade"
 
 
 class TitleClip(ClipBase):
@@ -136,6 +142,9 @@ class Track(Strict):
     locked: bool = False
     hidden: bool = False
     muted: bool = False
+    solo: bool = False
+    order: int = Field(default=0, ge=0, le=999)
+    height: int = Field(default=58, ge=36, le=160)
     volume: float = Field(default=1.0, ge=0.0, le=3.0)
     opacity: float = Field(default=1.0, ge=0.0, le=1.0)
     duck: bool = False
@@ -198,7 +207,7 @@ def timeline_duration(doc: PlanDoc) -> float:
     return round(end, 3)
 
 
-def default_plan(aspect: str, assets: list[dict]) -> PlanDoc:
+def default_plan(aspect: str, assets: list[dict], fps: int = 30) -> PlanDoc:
     """Sequential layout of the project's media: V1 clips + linked camera audio."""
     video_clips: list[MediaClip] = []
     audio_clips: list[AudioClip] = []
@@ -226,4 +235,4 @@ def default_plan(aspect: str, assets: list[dict]) -> PlanDoc:
         Track(id=new_id("trk"), kind="audio_camera", name="A1 · Camera audio", clips=audio_clips),
         Track(id=new_id("trk"), kind="audio_music", name="M1 · Music"),
     ]
-    return PlanDoc(aspect=aspect, tracks=tracks)
+    return PlanDoc(aspect=aspect, fps=fps, tracks=tracks)

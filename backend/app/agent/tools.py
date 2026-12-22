@@ -29,6 +29,7 @@ from ..models import (
     PublishResult,
     StageRun,
     new_id,
+    utcnow_iso,
 )
 from ..providers import clients, registry, secrets
 from ..schemas import ApprovalCreate, JobOptions
@@ -38,7 +39,7 @@ ASPECTS = ("9:16", "16:9")
 ALLOWED_EDIT_OPS = {
     "add_clip", "move_clip", "trim_clip", "split_clip", "delete_clip", "duplicate_clip",
     "add_title", "update_title", "set_transition", "add_effect", "remove_effect",
-    "set_track", "add_track", "remove_track", "set_music", "set_framing",
+    "set_track", "add_track", "remove_track", "set_music", "set_framing", "set_speed",
 }
 READ_TOOLS = {
     "get_project_state", "get_jobs", "get_job", "get_job_log", "get_app_logs", "get_qc_report",
@@ -48,6 +49,7 @@ READ_TOOLS = {
 AUTO_ACTIONS = {
     "edit_timeline", "undo_timeline", "redo_timeline", "copy_aspect", "render_timeline",
     "create_fast_job", "qc_check", "cancel_job", "retry_job", "refresh_analysis", "generate_caption",
+    "set_active_aspect",
 }
 PROPOSED_ACTIONS = {
     "approve_artifact", "reject_artifact", "publish", "retry_publish", "cancel_publish",
@@ -804,7 +806,10 @@ def validate_action(raw: Any) -> tuple[dict | None, str | None]:
                 cleaned.append(op)
             if not cleaned:
                 return None, "edit_timeline had no supported operations"
-            return {"type": "edit_timeline", "operations": cleaned}, None
+            out = {"type": "edit_timeline", "operations": cleaned}
+            if raw.get("expected_revision") is not None:
+                out["expected_revision"] = _c_int(raw, "expected_revision", 0, 1000000)
+            return out, None
 
         if atype == "create_fast_job":
             options = raw.get("options") or {}
@@ -846,6 +851,10 @@ def validate_action(raw: Any) -> tuple[dict | None, str | None]:
 
         if atype == "generate_caption":
             return {"type": "generate_caption"}, None
+
+        if atype == "set_active_aspect":
+            aspect = _c_aspect(raw, "aspect", required=True)
+            return {"type": "set_active_aspect", "aspect": aspect}, None
 
         if atype in ("approve_artifact", "reject_artifact"):
             return {
@@ -985,6 +994,13 @@ def _apply_edit_timeline(db: Session, project: Project, action: dict) -> dict:
     try:
         st = plan_service.get_state(db, project)
         aspect, doc, _meta = plan_service.get_or_create_doc(db, project, st.active_aspect)
+        expected = action.get("expected_revision")
+        if expected is not None and int(expected) != int(_meta.get("cursor") or 0):
+            return {
+                "ok": False,
+                "error": f"revision conflict: expected {expected}, current {_meta.get('cursor')}",
+                "summary": f"Timeline changed (current revision {_meta.get('cursor')}); re-read and retry.",
+            }
         asset_info = plan_service.asset_info(db, project)
         mus_info = plan_service.music_info(project)
         new_doc, applied_ops, op_warnings = apply_operations(
@@ -999,9 +1015,12 @@ def _apply_edit_timeline(db: Session, project: Project, action: dict) -> dict:
                 applied_ops = []
         if applied_ops:
             saved = plan_service.save_doc(
-                db, project, aspect, new_doc, source="ai",
+                db, project, aspect, new_doc, source="ai", actor="ai",
                 label=("AI: " + "; ".join(applied_ops))[:240],
+                ops_json=json.dumps(applied_ops, separators=(",", ":")),
             )
+            clip_count = sum(len(t.clips) for t in new_doc.tracks)
+            failed = [w for w in warnings if "invalid" in w or "not found" in w or "cannot" in w]
             return {
                 "ok": True,
                 "summary": f"Applied {len(applied_ops)} timeline change(s) as revision {saved['revision']}",
@@ -1011,7 +1030,11 @@ def _apply_edit_timeline(db: Session, project: Project, action: dict) -> dict:
                     "aspect": aspect,
                     "revision": saved["revision"],
                     "operations": applied_ops,
+                    "completed_operations": applied_ops,
+                    "failed_operations": failed,
                     "duration_s": timeline_duration(new_doc),
+                    "clip_count": clip_count,
+                    "track_count": len(new_doc.tracks),
                 },
             }
         err = "; ".join(warnings) if warnings else "no timeline operation could be applied"
@@ -1039,6 +1062,22 @@ def execute_auto(db: Session, project: Project, action: dict, provider=None) -> 
     try:
         if atype == "edit_timeline":
             return _apply_edit_timeline(db, project, action)
+
+        if atype == "set_active_aspect":
+            from ..editor import service as plan_service
+            aspect = action.get("aspect")
+            if aspect not in ("9:16", "16:9"):
+                return {"ok": False, "error": "aspect must be 9:16 or 16:9", "summary": "Invalid aspect"}
+            st = plan_service.get_state(db, project)
+            st.active_aspect = aspect
+            st.updated_at = utcnow_iso()
+            project.active_aspect = aspect
+            db.commit()
+            return {
+                "ok": True,
+                "summary": f"Active edit variant switched to {aspect}",
+                "result": {"aspect": aspect, "active_aspect": aspect},
+            }
 
         if atype in ("undo_timeline", "redo_timeline"):
             from ..editor import service as plan_service

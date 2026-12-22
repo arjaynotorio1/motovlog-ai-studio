@@ -36,6 +36,9 @@ export interface Project {
   platform: string
   duration_s: number
   root_path: string
+  archived_at?: string | null
+  settings?: Record<string, unknown>
+  active_aspect?: '9:16' | '16:9'
   created_at: string
   updated_at: string
   suite?: {
@@ -64,6 +67,7 @@ export interface MediaAsset {
   missing?: boolean
   kind: string
   size_bytes: number
+  fingerprint?: string | null
   probe: Record<string, unknown> | null
   has_audio: boolean | null
   warnings: string[]
@@ -90,6 +94,8 @@ export interface Job {
   finished_at: string | null
   cancel_requested: boolean
   error: string | null
+  revision_id?: number | null
+  progress?: number
   stages: StageRun[]
 }
 
@@ -100,6 +106,7 @@ export interface Artifact {
   type: string
   path: string
   validation: string
+  revision_id?: number | null
   size_bytes: number | null
   created_at: string
 }
@@ -114,6 +121,8 @@ export interface Approval {
   artifact_size: number | null
   current_size: number | null
   file_status: 'intact' | 'changed' | 'missing' | 'unknown'
+  revision_id?: number | null
+  actor?: string
   created_at: string
 }
 
@@ -130,6 +139,9 @@ export interface Provider {
   enabled: boolean
   configured: boolean
   api_key_set: boolean
+  timeout_s?: number
+  max_retries?: number
+  supports_vision?: boolean
   updated_at: string | null
 }
 
@@ -242,9 +254,17 @@ export interface PublishJob {
 export const api = {
   health: () => request<Record<string, unknown>>('/api/health'),
   listProjects: () => request<{ projects: Project[] }>('/api/projects'),
-  createProject: (body: { name: string; platform: string; duration_s: number }) =>
+  createProject: (body: {
+    name: string; platform?: string; duration_s?: number; aspect?: string; fps?: number;
+    data_root?: string | null; starter_media_path?: string | null;
+  }) =>
     request<Project>('/api/projects', { method: 'POST', body: JSON.stringify(body) }),
   getProject: (id: string) => request<Project>(`/api/projects/${id}`),
+  updateProject: (id: string, body: { name?: string; platform?: string; duration_s?: number; active_aspect?: string; settings?: Record<string, unknown> }) =>
+    request<Project>(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  archiveProject: (id: string) => request<Project>(`/api/projects/${id}/archive`, { method: 'POST' }),
+  restoreProject: (id: string) => request<Project>(`/api/projects/${id}/restore`, { method: 'POST' }),
+  duplicateProject: (id: string) => request<Project>(`/api/projects/${id}/duplicate`, { method: 'POST' }),
   deleteProject: (id: string, deleteFiles: boolean) =>
     request<{ deleted_id: string; files_deleted: boolean }>(
       `/api/projects/${id}?delete_files=${deleteFiles ? 'true' : 'false'}`,
@@ -260,6 +280,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ source_path: sourcePath }),
     }),
+  validateRelink: (projectId: string, assetId: string, sourcePath: string) =>
+    request<{
+      ok: boolean; matches: boolean; mismatches: string[]; warnings: string[];
+      registered_path: string; new_path: string;
+      old: { duration?: number; width?: number; height?: number; size_bytes?: number; vcodec?: string };
+      new: { duration?: number; width?: number; height?: number; size_bytes?: number; vcodec?: string };
+    }>(`/api/projects/${projectId}/media/${assetId}/relink/validate`, {
+      method: 'POST', body: JSON.stringify({ source_path: sourcePath }),
+    }),
+  revealMedia: (projectId: string, assetId: string) =>
+    request<{ revealed: boolean; path: string }>(`/api/projects/${projectId}/media/${assetId}/reveal`, { method: 'POST' }),
   listMedia: (projectId: string) =>
     request<{ assets: MediaAsset[] }>(`/api/projects/${projectId}/media`),
   deleteMedia: (projectId: string, assetId: string) =>
@@ -305,13 +336,21 @@ export const api = {
   retryJob: (id: string) => request<Job>(`/api/jobs/${id}/retry`, { method: 'POST' }),
   listArtifacts: (projectId: string) =>
     request<{ artifacts: Artifact[] }>(`/api/projects/${projectId}/artifacts`),
-  approve: (projectId: string, artifactId: string, decision: 'approved' | 'rejected', notes?: string) =>
+  approve: (
+    projectId: string, artifactId: string, decision: 'approved' | 'rejected', notes?: string,
+    opts?: { revision_id?: number | null; actor?: string },
+  ) =>
     request<Approval>(
       `/api/projects/${projectId}/artifacts/${artifactId}/approve`,
-      { method: 'POST', body: JSON.stringify({ decision, notes: notes ?? null }) },
+      { method: 'POST', body: JSON.stringify({ decision, notes: notes ?? null, revision_id: opts?.revision_id ?? null, actor: opts?.actor ?? 'user' }) },
     ),
   listApprovals: (projectId: string) =>
     request<{ approvals: Approval[] }>(`/api/projects/${projectId}/approvals`),
+  exportArtifact: (projectId: string, artifactId: string, destinationDir: string) =>
+    request<{ artifact_id: string; source_artifact_id: string; destination_path: string; size_bytes: number; created_at: string }>(
+      `/api/projects/${projectId}/artifacts/${artifactId}/export`,
+      { method: 'POST', body: JSON.stringify({ destination_dir: destinationDir }) },
+    ),
   qcReport: async (artifactId: string): Promise<Record<string, unknown> | null> => {
     try {
       const res = await fetch(`/api/artifacts/${artifactId}/preview`)
@@ -352,6 +391,12 @@ export const api = {
     request<PublishJob>(`/api/publish-jobs/${id}/retry`, { method: 'POST' }),
   cancelPublish: (id: string) =>
     request<PublishJob>(`/api/publish-jobs/${id}/cancel`, { method: 'POST' }),
+  getAppSettings: () => request<Record<string, any>>('/api/settings/app'),
+  saveAppSettings: (body: Record<string, any>) =>
+    request<Record<string, any>>('/api/settings/app', { method: 'PUT', body: JSON.stringify(body) }),
+  getCacheInfo: () => request<{ root: string; total_files: number; total_size_bytes: number; entries: Record<string, { files: number; size_bytes: number; path: string }>; disk_free_bytes: number; disk_total_bytes: number }>('/api/cache'),
+  clearCache: (scope: string) => request<{ cleared: string; freed_bytes: number }>('/api/cache/clear', { method: 'POST', body: JSON.stringify({ scope }) }),
+  healthDiagnostics: () => request<any>('/api/health/diagnostics'),
   generateCaption: (projectId: string) =>
     request<{ title: string; description: string; hashtags: string[] }>(
       `/api/projects/${projectId}/generate-caption`, { method: 'POST', body: JSON.stringify({}) },
@@ -361,10 +406,10 @@ export const api = {
     request<import('./editor/types').EditPlanResponse>(
       `/api/projects/${projectId}/edit-plan?aspect=${encodeURIComponent(aspect)}`,
     ),
-  putEditPlan: (projectId: string, aspect: string, doc: unknown) =>
+  putEditPlan: (projectId: string, aspect: string, doc: unknown, expectedRevision?: number | null) =>
     request<import('./editor/types').EditPlanResponse>(
       `/api/projects/${projectId}/edit-plan?aspect=${encodeURIComponent(aspect)}`,
-      { method: 'PUT', body: JSON.stringify(doc) },
+      { method: 'PUT', body: JSON.stringify(expectedRevision != null ? { doc, expected_revision: expectedRevision } : doc) },
     ),
   undoEditPlan: (projectId: string, aspect: string) =>
     request<import('./editor/types').EditPlanResponse>(

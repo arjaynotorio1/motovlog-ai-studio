@@ -9,18 +9,26 @@ interface HealthLite {
   status: string
   active_jobs: number
   n8n_webhook_configured: boolean
+  providers?: { id: string; display: string; enabled: boolean; api_key_set: boolean }[]
 }
 
 export default function OverviewPage() {
   const [bundles, setBundles] = useState<ProjectBundle[] | null>(null)
   const [health, setHealth] = useState<HealthLite | null>(null)
+  const [providerLabel, setProviderLabel] = useState<string>('checking?')
   const [error, setError] = useState('')
 
   const load = useCallback(async () => {
     try {
-      const [b, h] = await Promise.all([loadProjectBundles(), api.health() as Promise<unknown>])
+      const [b, h, pr] = await Promise.all([
+        loadProjectBundles(),
+        api.health() as Promise<unknown>,
+        api.listProviders().catch(() => ({ providers: [] as any[] })),
+      ])
       setBundles(b)
       setHealth(h as HealthLite)
+      const active = (pr.providers || []).find((p: any) => p.enabled && p.api_key_set)
+      setProviderLabel(active ? `${active.display} ? ${active.model}` : 'no provider')
       setError('')
     } catch (e: any) {
       setError(e.message)
@@ -48,11 +56,12 @@ export default function OverviewPage() {
     return ap?.decision === 'approved'
   }).length
 
+  const inProgress = bundles.filter((b) => deriveProductionState(b).label === 'In Progress').length
   const stats = [
-    { label: 'Projects', value: bundles.length, sub: 'total productions' },
-    { label: 'In Progress', value: health.active_jobs, sub: health.active_jobs ? 'rendering now' : 'idle' },
-    { label: 'For Review', value: forReview, sub: forReview ? 'awaiting approval' : 'nothing pending' },
-    { label: 'Approved', value: approved, sub: 'ready to export' },
+    { label: 'Projects', value: bundles.length, sub: 'total productions', to: '/' },
+    { label: 'In Progress', value: Math.max(inProgress, health.active_jobs), sub: health.active_jobs ? 'rendering now' : 'active edits', to: '/?state=In%20Progress' },
+    { label: 'For Review', value: forReview, sub: forReview ? 'awaiting approval' : 'nothing pending', to: '/?state=For%20Review' },
+    { label: 'Approved', value: approved, sub: 'ready to export', to: '/?state=Approved' },
   ]
 
   const recent = [...bundles]
@@ -72,21 +81,25 @@ export default function OverviewPage() {
       </div>
 
       <div className="home-status" aria-label="System status">
-        <span className={`dot ${health.status === 'ok' ? 'dot-ok' : 'dot-bad'}`} />
-        <span>{health.status === 'ok' ? 'System healthy' : 'System degraded'}</span>
-        <span className="muted">·</span>
-        <span className="muted">{health.active_jobs} active jobs</span>
-        <span className="muted">·</span>
-        <span className="muted">publishing {health.n8n_webhook_configured ? 'on' : 'off'}</span>
+        <Link to="/settings?tab=health" className="home-status-item">
+          <span className={`dot ${health.status === 'ok' ? 'dot-ok' : 'dot-bad'}`} />
+          <span>{health.status === 'ok' ? 'System healthy' : 'System degraded'}</span>
+        </Link>
+        <span className="muted">?</span>
+        <Link to="/renders" className="home-status-item">{health.active_jobs} active job{health.active_jobs === 1 ? '' : 's'}</Link>
+        <span className="muted">?</span>
+        <Link to="/settings?tab=providers" className="home-status-item">AI: {providerLabel}</Link>
+        <span className="muted">?</span>
+        <Link to="/publishing" className="home-status-item">publishing {health.n8n_webhook_configured ? 'on' : 'off'}</Link>
       </div>
 
       <div className="stat-grid">
         {stats.map((s) => (
-          <div key={s.label} className="stat-card">
+          <Link key={s.label} to={s.to} className="stat-card stat-link">
             <div className="stat-value">{s.value}</div>
             <div className="stat-label">{s.label}</div>
             <div className="stat-sub muted">{s.sub}</div>
-          </div>
+          </Link>
         ))}
       </div>
 
@@ -100,9 +113,11 @@ export default function OverviewPage() {
       {recent.length === 0 ? (
         <div className="empty-state">
           <p>No projects yet.</p>
-          <p className="muted">
-            Create your first production to start importing footage — <Link to="/?new=1">New Project</Link>.
-          </p>
+          <p className="muted">Create a production, then link an existing local video (no copy) or upload one.</p>
+          <div className="row" style={{ justifyContent: 'center', gap: 8 }}>
+            <Link to="/?new=1" className="btn-primary">+ New Project</Link>
+            <Link to="/?new=1&amp;link=1" className="secondary">New Project &amp; Link Footage</Link>
+          </div>
         </div>
       ) : (
         <div className="grid project-grid">

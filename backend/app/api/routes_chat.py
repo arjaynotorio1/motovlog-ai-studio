@@ -51,7 +51,7 @@ READ tools (auto-run, read-only):
 - {"type":"inspect_render","artifact_id":"<optional>","frames":6} -> samples frames of the latest final render, scene cuts, near-duplicate frames, and a vision-model review (use for "why is a scene repeated", "check the final").
 
 AUTO actions (executed immediately):
-- {"type":"edit_timeline","operations":[...]} edits the CURRENT timeline version. Allowed ops (plain JSON objects):
+- {"type":"edit_timeline","operations":[...],"expected_revision":<optional cursor>} edits the CURRENT timeline version (pass expected_revision from project state to guard against concurrent edits). Allowed ops (plain JSON objects):
     {"op":"add_clip","asset_id":<media asset id>,"in_s":<sec>,"duration_s":<sec>,"timeline_start_s":<sec>,"track_id":<optional video/overlay track id>}
     {"op":"move_clip","clip_id":<id>,"timeline_start_s":<sec>}
     {"op":"trim_clip","clip_id":<id>,"in_s":<sec>,"duration_s":<sec>}
@@ -61,16 +61,18 @@ AUTO actions (executed immediately):
     {"op":"add_title","text":<string>,"timeline_start_s":<sec>,"duration_s":<sec>,"style":{"position":"center|top|bottom","color":"#rrggbb","size_px":<12-240>}}
     {"op":"update_title","clip_id":<id>,"text":<optional>,"style":<optional>,"duration_s":<optional>,"timeline_start_s":<optional>}
     {"op":"set_transition","clip_id":<id>,"edge":"in|out","type":"fade|none","duration_s":<sec>}
-    {"op":"add_effect","clip_id":<id>,"type":"brightness|contrast|saturation|grayscale|blur|vignette","value":<number>}
+    {"op":"add_effect","clip_id":<id>,"type":"brightness|contrast|saturation|grayscale|blur|vignette|temperature|sharpen","value":<number>}
     {"op":"remove_effect","clip_id":<id>,"effect_id":<id>}
-    {"op":"set_track","track_id":<id> OR "track_kind":<kind>,"muted":<bool>,"hidden":<bool>,"volume":<0-3>,"duck":<bool>}
+    {"op":"set_track","track_id":<id> OR "track_kind":<kind>,"muted":<bool>,"hidden":<bool>,"locked":<bool>,"solo":<bool>,"volume":<0-3>,"duck":<bool>,"name":<optional>,"height":<36-160>}
     {"op":"add_track","kind":"video|overlay|title|audio_music","name":<optional>}
     {"op":"remove_track","track_id":<id>}
     {"op":"set_music","file":<filename from the AUDIO/music list>,"timeline_start_s":<sec>,"duration_s":<sec>,"volume":<0-3>,"fade_in_s":<sec>,"fade_out_s":<sec>}
     {"op":"set_framing","mode":"fill|fit","zoom":<1-3>,"offset_x":<-1..1>,"offset_y":<-1..1>}
+    {"op":"set_speed","clip_id":<id>,"speed":<0.25-4.0>} (timeline duration stays duration_s; source consumed scales with speed)
   Linked video + camera-audio clips must both be edited (include an op for each clip id). Clips on one track never overlap. Use ONLY ids from the project state.
 - {"type":"undo_timeline","aspect":"<optional 9:16|16:9>"} / {"type":"redo_timeline","aspect":"<optional>"}
 - {"type":"copy_aspect","from":"9:16","to":"16:9"} (or reverse)
+- {"type":"set_active_aspect","aspect":"9:16|16:9"} -> switch the active edit variant without copying
 - {"type":"render_timeline","aspect":"<optional>","platform":"<optional>"} -> queues a deterministic timeline render of that version.
 - {"type":"create_fast_job","options":{"duration_s":<5-90>,"pace":"<slow|medium|fast>","music_mode":"<none|licensed|commercial>","music_file":<filename in AUDIO/music or null>,"preset":<"pure"|"balanced"|null>}} -> automatic reel from project INPUT/ browser-uploaded copies. Only use this when the project context says uploaded copies exist; for linked originals use edit_timeline + render_timeline instead.
 - {"type":"qc_check","target":"latest_final"} -> runs QC on the latest final render.
@@ -285,6 +287,7 @@ def chat(project_id: str, body: ChatRequest, db: Session = Depends(get_db)):
             system_prompt=system,
             history=transcript,
             json_mode=True,
+            timeout=float(getattr(row, "timeout_s", 60.0) or 60.0),
         )
         if not result.ok:
             msg = result.error_message or "unknown provider error"

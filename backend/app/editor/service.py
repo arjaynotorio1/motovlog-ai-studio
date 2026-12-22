@@ -19,6 +19,22 @@ class PlanError(ValueError):
     pass
 
 
+class RevisionConflict(PlanError):
+    def __init__(self, expected: int, current: int):
+        super().__init__(f"timeline revision conflict: expected {expected}, current is {current}")
+        self.expected = expected
+        self.current = current
+
+
+def _project_fps(project) -> int:
+    try:
+        data = json.loads(getattr(project, "settings_json", None) or "{}")
+        fps = int(data.get("fps") or 30)
+        return fps if 1 <= fps <= 60 else 30
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return 30
+
+
 def _normalize_aspect(aspect: str | None) -> str:
     a = aspect if aspect in ASPECTS else DEFAULT_ASPECT
     return a
@@ -43,6 +59,16 @@ def _probe_duration(asset: MediaAsset) -> float:
     return 0.0
 
 
+def _asset_changed(asset: MediaAsset) -> bool:
+    if not asset.fingerprint:
+        return False
+    try:
+        st = Path(asset.managed_path).stat()
+        return f"{st.st_size}-{int(st.st_mtime)}" != asset.fingerprint
+    except OSError:
+        return False
+
+
 def asset_info(db: Session, project) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for a in _asset_rows(db, project.id):
@@ -51,6 +77,8 @@ def asset_info(db: Session, project) -> dict[str, dict]:
             "has_audio": bool(a.has_audio),
             "name": Path(a.managed_path).name,
             "missing": not Path(a.managed_path).is_file(),
+            "fingerprint": a.fingerprint,
+            "changed": _asset_changed(a),
         }
     return out
 
@@ -99,8 +127,14 @@ def validate_references(doc: PlanDoc, ai: dict[str, dict], mi: dict[str, float])
                         f"source media is missing for asset '{info.get('name') or c.asset_id}' "
                         f"({c.asset_id}) - use Relink Media before editing or rendering"
                     )
+                if info.get("changed"):
+                    raise PlanError(
+                        f"source media changed on disk for asset '{info.get('name') or c.asset_id}' "
+                        f"({c.asset_id}) - relink/revalidate it before editing or rendering"
+                    )
                 total = float(info.get("duration_s") or 0.0)
-                if total > 0 and c.in_s + c.duration_s > total + 0.2:
+                speed = float(getattr(c, "speed", 1.0) or 1.0)
+                if total > 0 and c.in_s + c.duration_s * speed > total + 0.2:
                     raise PlanError(
                         f"clip '{c.id}' exceeds its source duration "
                         f"({c.in_s:.2f} + {c.duration_s:.2f} > {total:.2f})"
@@ -141,7 +175,7 @@ def get_or_create_doc(db: Session, project, aspect: str | None = None) -> tuple[
     aspect = _normalize_aspect(aspect)
     head = db.get(EditPlanHead, (project.id, aspect))
     if head is None:
-        doc = default_plan(aspect, assets_for_default(db, project))
+        doc = default_plan(aspect, assets_for_default(db, project), fps=_project_fps(project))
         rev = EditPlanRevision(
             id=new_id(), project_id=project.id, aspect=aspect, revision=1,
             doc_json=doc.model_dump_json(), source="init", label="Initial layout from imported media",
@@ -157,10 +191,17 @@ def get_or_create_doc(db: Session, project, aspect: str | None = None) -> tuple[
     return aspect, _doc_of(cur), {"cursor": head.cursor, "max_revision": head.max_revision}
 
 
-def save_doc(db: Session, project, aspect: str, doc: PlanDoc, source: str = "edit", label: str | None = None) -> dict:
+def save_doc(
+    db: Session, project, aspect: str, doc: PlanDoc, source: str = "edit",
+    label: str | None = None, *, expected_revision: int | None = None,
+    actor: str | None = None, ops_json: str | None = None,
+) -> dict:
     aspect = _normalize_aspect(aspect)
     get_or_create_doc(db, project, aspect)
     head = db.get(EditPlanHead, (project.id, aspect))
+    if expected_revision is not None and int(expected_revision) != int(head.cursor):
+        raise RevisionConflict(int(expected_revision), int(head.cursor))
+    parent = head.cursor
     db.execute(
         delete(EditPlanRevision).where(
             EditPlanRevision.project_id == project.id,
@@ -172,6 +213,8 @@ def save_doc(db: Session, project, aspect: str, doc: PlanDoc, source: str = "edi
     db.add(EditPlanRevision(
         id=new_id(), project_id=project.id, aspect=aspect, revision=number,
         doc_json=doc.model_dump_json(), source=source, label=(label or "")[:200] or None,
+        parent_revision=parent, actor=(actor or ("ai" if source == "ai" else "user"))[:80],
+        ops_json=ops_json,
     ))
     head.cursor = number
     head.max_revision = number
@@ -179,6 +222,10 @@ def save_doc(db: Session, project, aspect: str, doc: PlanDoc, source: str = "edi
     st = get_state(db, project)
     st.active_aspect = aspect
     st.updated_at = utcnow_iso()
+    try:
+        project.active_aspect = aspect
+    except Exception:
+        pass
     db.commit()
     return {
         "aspect": aspect, "doc": doc.model_dump(), "revision": number,
@@ -221,7 +268,9 @@ def list_revisions(db: Session, project, aspect: str | None = None) -> list[dict
     return [
         {
             "id": r.id, "aspect": r.aspect, "revision": r.revision, "source": r.source,
-            "label": r.label, "created_at": r.created_at,
+            "label": r.label, "parent_revision": r.parent_revision, "actor": r.actor,
+            "ops": json.loads(r.ops_json) if r.ops_json else None,
+            "created_at": r.created_at,
             "current": heads.get(r.aspect) == r.revision,
         }
         for r in rows

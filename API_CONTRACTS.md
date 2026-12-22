@@ -245,3 +245,14 @@ Webhook submission payload (app → n8n): `{ idempotency_key, publish_job_id, pr
 - `GET /api/projects/{project_id}/media/{asset_id}/proxy/status` -> `{ needs_proxy, state: "not_needed"|"queued"|"running"|"ready"|"failed"|"missing", progress, error }`. Proxy is prepared in the background (480p H.264 30fps) under the app cache; thumbnails/waveforms/proxies are keyed by source-location hash + size/mtime + settings for cross-project reuse.
 - Timeline renderer writes `FINAL/Vertical_9x16.mp4` (9:16) and `FINAL/Landscape_16x9.mp4` (16:9), keeping both aspect finals alongside each other.
 - `fast_reel` jobs still require browser-uploaded project `INPUT/` copies; linked-only projects receive `409 linked_media_only` (use timeline editing + Render).
+
+## Spec completion additions (2026-12-23)
+
+- Projects: `POST /api/projects` accepts optional `aspect` (9:16|16:9), `fps` (24/25/30/50/60), `data_root`, `starter_media_path`; `PATCH /api/projects/{id}` updates name/platform/duration/active_aspect/settings; `POST .../archive` and `.../restore`; `POST .../duplicate` clones metadata, asset references and edit revisions without copying originals.
+- Edit plan concurrency: `PUT /api/projects/{id}/edit-plan?aspect=...` accepts `{doc, expected_revision, actor}` (or raw doc) and returns `409 revision_conflict` when stale. Revisions expose `parent_revision`, `actor`, `ops`.
+- Jobs: `JobOut` adds `revision_id`, `progress`; `GET /api/projects/{id}/events/stream` is an SSE stream of recent job status/progress (polling remains fallback).
+- Review/export: approval accepts `revision_id`/`actor` and returns them; `POST /api/projects/{id}/artifacts/{aid}/export` copies an approved unchanged final to `{destination_dir}` and registers an `exported_video` artifact.
+- Media: `POST .../media/{aid}/relink/validate` returns old/new metadata + `matches`/`mismatches`; `POST .../media/{aid}/reveal` opens OS file manager; `MediaAssetOut` includes `fingerprint`.
+- System: `GET/PUT /api/settings/app`, `GET /api/cache`, `POST /api/cache/clear` (`scope=all|thumbs|waveforms|proxies|analysis`), `GET /api/health/diagnostics`.
+- Settings providers: `timeout_s`, `max_retries`, `supports_vision` exposed and editable.
+- Timeline schema: clip `speed` (0.25-4x); track `solo`, `order`, `height`; title style `font`, `align`, `animation`; effects add `temperature`, `sharpen`; ops add `set_speed`; AI auto action `set_active_aspect`.

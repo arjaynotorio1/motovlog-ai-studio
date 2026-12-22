@@ -19,12 +19,16 @@ export interface TitleStyle {
   background_opacity: number
   position: 'center' | 'top' | 'bottom'
   bold: boolean
+  font?: 'sans' | 'serif' | 'mono'
+  align?: 'left' | 'center' | 'right'
+  animation?: 'none' | 'fade'
 }
 
 export interface ClipBase {
   id: string
   timeline_start_s: number
   duration_s: number
+  speed?: number
 }
 
 export interface MediaClip extends ClipBase {
@@ -77,6 +81,9 @@ export interface Track {
   locked: boolean
   hidden: boolean
   muted: boolean
+  solo?: boolean
+  order?: number
+  height?: number
   volume: number
   opacity: number
   duck: boolean
@@ -336,6 +343,8 @@ export const EFFECT_DEFS: {
   { type: 'grayscale', label: 'Grayscale', hasValue: false, min: 0, max: 1, step: 1, default: 0 },
   { type: 'blur', label: 'Blur', hasValue: true, min: 0, max: 30, step: 0.5, default: 4 },
   { type: 'vignette', label: 'Vignette', hasValue: false, min: 0, max: 1, step: 1, default: 0 },
+  { type: 'temperature', label: 'Temperature', hasValue: true, min: -1, max: 1, step: 0.02, default: 0.1 },
+  { type: 'sharpen', label: 'Sharpen', hasValue: true, min: 0, max: 5, step: 0.1, default: 1 },
 ]
 
 export function effectValue(fx: Effect): number {

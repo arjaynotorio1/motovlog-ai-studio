@@ -50,13 +50,19 @@ export interface DerivedState {
 }
 
 export function deriveProductionState(b: ProjectBundle): DerivedState {
+  if (b.project.archived_at) return { label: 'Archived', tone: 'gray' }
+  const active = b.jobs.some((j) => j.status === 'queued' || j.status === 'running')
+  if (active) return { label: 'In Progress', tone: 'purple' }
   const final = latestFinal(b.artifacts)
   if (final) {
+    const exported = b.artifacts.some((a) => (a.type === 'exported_video') && ((a as any).source_artifact_id === final.id))
     const ap = latestApproval(b.approvals, final.id)
+    if (ap?.decision === 'approved' && exported) return { label: 'Exported', tone: 'green' }
     if (ap?.decision === 'approved') return { label: 'Approved', tone: 'green' }
-    if (ap?.decision === 'rejected') return { label: 'Changes requested', tone: 'red' }
-    return { label: 'In review', tone: 'amber' }
+    if (ap?.decision === 'rejected') return { label: 'Changes Requested', tone: 'red' }
+    return { label: 'For Review', tone: 'amber' }
   }
+  if (b.media.length > 0) return { label: 'In Progress', tone: 'purple' }
   if (b.project.status === 'ready') return { label: 'Draft', tone: 'purple' }
   if (b.project.status === 'error') return { label: 'Error', tone: 'red' }
   return { label: b.project.status, tone: 'gray' }

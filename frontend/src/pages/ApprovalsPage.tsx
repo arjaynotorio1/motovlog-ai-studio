@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
 import VideoThumb from '../components/VideoThumb'
+import ConfirmDialog from '../components/ConfirmDialog'
 import PublishPanel from './PublishPanel'
 import { fmtBytes, fmtDate, latestApproval, latestFinal, loadProjectBundles } from '../lib/aggregate'
 import type { ProjectBundle } from '../lib/aggregate'
@@ -15,6 +16,10 @@ interface ReviewItem {
   decision?: 'approved' | 'rejected'
   decisionAt?: string
   notes?: string | null
+  revisionId?: number | null
+  actor?: string
+  exported?: boolean
+  lifecycle?: string
 }
 
 function latestQcArtifact(artifacts: Artifact[]): Artifact | undefined {
@@ -34,6 +39,11 @@ export default function ApprovalsPage() {
   const [qcReport, setQcReport] = useState<Record<string, unknown> | null>(null)
   const [qcPending, setQcPending] = useState(false)
   const [videoMeta, setVideoMeta] = useState<{ width: number; height: number; duration: number } | null>(null)
+  const [approveDialog, setApproveDialog] = useState<ReviewItem | null>(null)
+  const [approveBusy, setApproveBusy] = useState(false)
+  const [exportDir, setExportDir] = useState('')
+  const [exportBusy, setExportBusy] = useState(false)
+  const [exportError, setExportError] = useState('')
   const pollRef = useRef<number | null>(null)
 
   const load = useCallback(async () => {
@@ -59,6 +69,14 @@ export default function ApprovalsPage() {
           const final = latestFinal(bundle.artifacts)
           if (!final) return []
           const ap = latestApproval(bundle.approvals, final.id)
+          const exported = bundle.artifacts.some((a: any) => a.type === 'exported_video' && a.source_artifact_id === final.id)
+          const activeJobs = bundle.jobs.filter((j) => j.status === 'queued' || j.status === 'running')
+          const lifecycle = exported ? 'Exported'
+            : ap?.decision === 'approved' ? 'Approved'
+              : ap?.decision === 'rejected' ? 'Changes Requested'
+                : activeJobs.some((j) => j.job_type === 'qc_check') ? 'QC'
+                  : activeJobs.length > 0 ? (activeJobs[0].status === 'queued' ? 'Queued' : 'Rendering')
+                    : 'Ready for Review'
           const item: ReviewItem = {
             bundle,
             finalId: final.id,
@@ -67,6 +85,10 @@ export default function ApprovalsPage() {
             decision: ap?.decision === 'approved' || ap?.decision === 'rejected' ? ap.decision : undefined,
             decisionAt: ap?.created_at,
             notes: ap?.notes,
+            revisionId: ap?.revision_id ?? final.revision_id ?? null,
+            actor: ap?.actor,
+            exported,
+            lifecycle,
           }
           return [item]
         })
@@ -106,7 +128,7 @@ export default function ApprovalsPage() {
     setNotice('')
     try {
       const note = (notes[item.finalId] ?? '').trim() || undefined
-      await api.approve(item.bundle.project.id, item.finalId, decision, note)
+      await api.approve(item.bundle.project.id, item.finalId, decision, note, { revision_id: item.artifact.revision_id ?? null, actor: 'user' })
       setNotice(`${item.bundle.project.name}: artifact ${decision}`)
       setNotes((prev) => ({ ...prev, [item.finalId]: '' }))
       await load()
@@ -114,6 +136,31 @@ export default function ApprovalsPage() {
       setError(e.message)
     } finally {
       setBusy('')
+    }
+  }
+
+  async function confirmApprove() {
+    const item = approveDialog
+    if (!item) return
+    setApproveBusy(true)
+    await decide(item, 'approved')
+    setApproveBusy(false)
+    setApproveDialog(null)
+  }
+
+  async function runExport() {
+    if (!selected || !exportDir.trim()) return
+    setExportBusy(true)
+    setExportError('')
+    try {
+      const res = await api.exportArtifact(selected.bundle.project.id, selected.finalId, exportDir.trim())
+      setNotice(`Exported to ${res.destination_path}`)
+      setExportDir('')
+      await load()
+    } catch (e: any) {
+      setExportError(e.message || 'Export failed')
+    } finally {
+      setExportBusy(false)
     }
   }
 
@@ -202,18 +249,15 @@ export default function ApprovalsPage() {
                 </span>
                 <span
                   className={`chip ${
-                    item.decision === 'approved'
+                    item.lifecycle === 'Exported' || item.decision === 'approved'
                       ? 'chip-green'
                       : item.decision === 'rejected'
                         ? 'chip-red'
                         : 'chip-amber'
                   }`}
+                  title={item.lifecycle}
                 >
-                  {item.decision === 'approved'
-                    ? 'Approved'
-                    : item.decision === 'rejected'
-                      ? 'Changes'
-                      : 'Review'}
+                  {item.lifecycle || 'Ready for Review'}
                 </span>
               </button>
             ))}
@@ -226,13 +270,9 @@ export default function ApprovalsPage() {
                   <div>
                     <div className="rx-title-row">
                       <span className="rx-title">{selected.bundle.project.name}</span>
-                      {selected.decision ? (
-                        <span className={`chip ${selected.decision === 'approved' ? 'chip-green' : 'chip-red'}`}>
-                          {selected.decision === 'approved' ? 'Approved' : 'Changes requested'}
-                        </span>
-                      ) : (
-                        <span className="chip chip-amber">Ready for review</span>
-                      )}
+                      <span className={`chip ${selected.lifecycle === 'Exported' || selected.decision === 'approved' ? 'chip-green' : selected.decision === 'rejected' ? 'chip-red' : 'chip-amber'}`}>
+                        {selected.lifecycle || 'Ready for Review'}
+                      </span>
                     </div>
                     <p className="muted small rx-sub">
                       latest final {fmtDate(selected.createdAt)} · {fmtBytes(selected.artifact.size_bytes)} ·{' '}
@@ -286,7 +326,7 @@ export default function ApprovalsPage() {
                         type="button"
                         className="btn-primary"
                         disabled={busy === selected.finalId}
-                        onClick={() => decide(selected, 'approved')}
+                        onClick={() => setApproveDialog(selected)}
                       >
                         Approve &amp; Export
                       </button>
@@ -328,14 +368,30 @@ export default function ApprovalsPage() {
                           <span className="muted small"> / 100</span>
                         </div>
                         {Array.isArray(qcReport.issues) && qcReport.issues.length > 0 ? (
-                          <ul className="qc-issues">
-                            {(qcReport.issues as any[]).slice(0, 5).map((iss, i) => (
-                              <li key={i}>
-                                <b>[{String(iss.severity ?? 'info')}]</b>{' '}
-                                {String(iss.issue ?? iss.message ?? '')}
-                              </li>
-                            ))}
-                          </ul>
+                          (() => {
+                            const issues = qcReport.issues as any[]
+                            const isBlocker = (iss: any) => ['blocker', 'critical', 'error', 'high', 'fail'].includes(String(iss.severity ?? '').toLowerCase())
+                            const blockers = issues.filter(isBlocker)
+                            const warnings = issues.filter((iss) => !isBlocker(iss))
+                            return (
+                              <>
+                                {blockers.length > 0 && (
+                                  <div className="qc-blockers"><strong>Blockers ({blockers.length})</strong>
+                                    <ul className="qc-issues">
+                                      {blockers.slice(0, 5).map((iss, i) => <li key={i}><b>[{String(iss.severity ?? 'blocker')}]</b> {String(iss.issue ?? iss.message ?? '')}</li>)}
+                                    </ul>
+                                  </div>
+                                )}
+                                {warnings.length > 0 && (
+                                  <div className="qc-warnings"><strong>Warnings ({warnings.length})</strong>
+                                    <ul className="qc-issues">
+                                      {warnings.slice(0, 5).map((iss, i) => <li key={i}><b>[{String(iss.severity ?? 'warning')}]</b> {String(iss.issue ?? iss.message ?? '')}</li>)}
+                                    </ul>
+                                  </div>
+                                )}
+                              </>
+                            )
+                          })()
                         ) : (
                           <p className="muted small" style={{ margin: '6px 0 0' }}>
                             No measured issues reported.
@@ -399,9 +455,25 @@ export default function ApprovalsPage() {
                     </span>
                   </div>
                 </div>
+                {selected.revisionId != null && (
+                  <p className="muted small" style={{ marginTop: 6 }}>Revision {selected.revisionId} ? status: <strong>{selected.lifecycle}</strong></p>
+                )}
+                <div className="export-row">
+                  <label className="editor-field" style={{ flex: 1 }}>
+                    Export destination folder
+                    <input value={exportDir} onChange={(e) => setExportDir(e.target.value)} placeholder="D:\Exports" disabled={selected.decision !== 'approved'} />
+                  </label>
+                  <button type="button" className="btn-primary" disabled={selected.decision !== 'approved' || !exportDir.trim() || exportBusy} onClick={() => void runExport()}>
+                    {exportBusy ? 'Exporting?' : selected.exported ? 'Export again' : 'Export to folder'}
+                  </button>
+                </div>
+                {selected.decision !== 'approved' && <p className="muted small">Approve the render first to enable folder export.</p>}
+                {exportError && <p className="error small">{exportError}</p>}
+                {selected.decision === 'rejected' && (
+                  <p className="small"><Link className="nle-banner-link" to={`/projects/${selected.bundle.project.id}?review_notes=${encodeURIComponent(selected.notes || '')}`}>Open in editor with review notes ?</Link></p>
+                )}
                 <p className="muted small" style={{ marginTop: 8 }}>
-                  Final export requires an approved artifact. Publishing stays opt-in and goes through the n8n
-                  workflow.
+                  Publishing stays opt-in and goes through the n8n workflow.
                 </p>
                 <PublishPanel
                   projectId={selected.bundle.project.id}
@@ -411,6 +483,22 @@ export default function ApprovalsPage() {
             </div>
           )}
         </div>
+      )}
+      {approveDialog && (
+        <ConfirmDialog
+          title={`Approve & export '${approveDialog.bundle.project.name}'?`}
+          message={
+            <p>
+              This approves the latest render{approveDialog.revisionId != null ? ` (revision ${approveDialog.revisionId})` : ''} for
+              {' '}export/publishing. It records the decision, revision, actor and time against the artifact.
+            </p>
+          }
+          confirmLabel="Approve render"
+          busy={approveBusy}
+          error={error}
+          onConfirm={() => void confirmApprove()}
+          onCancel={() => { if (!approveBusy) setApproveDialog(null) }}
+        />
       )}
     </div>
   )
