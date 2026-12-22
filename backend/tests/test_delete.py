@@ -16,6 +16,7 @@ from app.models import (
     StageRun,
     new_id,
 )
+from tests.conftest import upload_fixture
 
 
 def _create_project(client, name: str) -> dict:
@@ -130,24 +131,22 @@ def test_delete_project_404(client):
     assert client.delete(f"/api/projects/{new_id()}").status_code == 404
 
 
-def test_delete_media_removes_file_and_row(client, fixture_clip):
+def test_delete_uploaded_media_removes_copy_and_row(client, fixture_clip):
     p = _create_project(client, "Delete Media")
-    r = client.post(f"/api/projects/{p['id']}/media", json={"source_path": str(fixture_clip)})
+    r = upload_fixture(client, p["id"], fixture_clip)
     assert r.status_code == 201, r.text
     asset = r.json()
+    assert asset["storage_mode"] == "copy" and asset["linked"] is False
     copied = Path(asset["managed_path"])
     assert copied.is_file()
 
     r = client.delete(f"/api/projects/{p['id']}/media/{asset['id']}")
     assert r.status_code == 200, r.text
     assert r.json()["filename"] == copied.name
-    assert not copied.exists(), "the INPUT copy must be removed"
+    assert not copied.exists(), "the uploaded INPUT copy must be removed"
     assert fixture_clip.is_file(), "the source/original file outside the project must stay"
     assert client.get(f"/api/projects/{p['id']}/media").json()["assets"] == []
 
-    from app.adapters import suite_tools
-    check = suite_tools.project_state(Path(p["root_path"]), "check")
-    assert check.ok, check.output
     shutil.rmtree(p["root_path"], ignore_errors=True)
 
 

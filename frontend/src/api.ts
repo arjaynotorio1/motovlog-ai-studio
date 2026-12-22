@@ -47,10 +47,21 @@ export interface Project {
   }
 }
 
+export interface ProxyStatus {
+  needs_proxy: boolean
+  state: 'not_needed' | 'missing' | 'queued' | 'running' | 'ready' | 'failed'
+  progress: number
+  error?: string | null
+}
+
 export interface MediaAsset {
   id: string
   filename: string
   managed_path: string
+  original_path?: string | null
+  storage_mode?: 'linked' | 'copy'
+  linked?: boolean
+  missing?: boolean
   kind: string
   size_bytes: number
   probe: Record<string, unknown> | null
@@ -244,10 +255,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ source_path: sourcePath }),
     }),
+  relinkMedia: (projectId: string, assetId: string, sourcePath: string) =>
+    request<MediaAsset>(`/api/projects/${projectId}/media/${assetId}/relink`, {
+      method: 'POST',
+      body: JSON.stringify({ source_path: sourcePath }),
+    }),
   listMedia: (projectId: string) =>
     request<{ assets: MediaAsset[] }>(`/api/projects/${projectId}/media`),
   deleteMedia: (projectId: string, assetId: string) =>
-    request<{ deleted_id: string; filename: string }>(`/api/projects/${projectId}/media/${assetId}`, {
+    request<{ deleted_id: string; filename: string; original_kept?: boolean }>(`/api/projects/${projectId}/media/${assetId}`, {
       method: 'DELETE',
     }),
   uploadMusic: async (projectId: string, file: File): Promise<{ filename: string; managed_path: string; size_bytes: number }> => {
@@ -376,6 +392,8 @@ export const api = {
     `/api/projects/${projectId}/media/${assetId}/stream`,
   mediaProxyUrl: (projectId: string, assetId: string) =>
     `/api/projects/${projectId}/media/${assetId}/proxy`,
+  mediaProxyStatus: (projectId: string, assetId: string) =>
+    request<ProxyStatus>(`/api/projects/${projectId}/media/${assetId}/proxy/status`),
   musicStreamUrl: (projectId: string, file: string) =>
     `/api/projects/${projectId}/music/${encodeURIComponent(file)}/stream`,
   musicWaveformUrl: (projectId: string, file: string) =>

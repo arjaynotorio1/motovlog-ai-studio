@@ -35,6 +35,10 @@ class MediaAssetOut(BaseModel):
     id: str
     filename: str
     managed_path: str
+    original_path: Optional[str] = None
+    storage_mode: Literal["linked", "copy"] = "copy"
+    linked: bool = False
+    missing: bool = False
     kind: str
     size_bytes: int
     probe: Optional[dict] = None

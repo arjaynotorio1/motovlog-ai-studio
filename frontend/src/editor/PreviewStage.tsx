@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
+import type { MediaAsset, ProxyStatus } from '../api'
 import type {
   Aspect,
   Framing,
@@ -18,7 +19,19 @@ import {
   timelineDuration,
 } from './types'
 
-const proxyFailed = new Set<string>()
+const BROWSER_SAFE_PIX_FMTS = new Set(['yuv420p', 'yuvj420p', 'nv12'])
+
+function needsBrowserProxy(asset: MediaAsset | undefined): boolean {
+  const probe = asset?.probe
+  if (!probe) return false
+  const vcodec = String(probe.vcodec || '').trim().toLowerCase()
+  if (!vcodec) return false
+  if (vcodec === 'h264' || vcodec === 'avc1') {
+    const pix = String(probe.pix_fmt || '').trim().toLowerCase()
+    return Boolean(pix) && !BROWSER_SAFE_PIX_FMTS.has(pix)
+  }
+  return vcodec !== 'vp8' && vcodec !== 'vp9' && vcodec !== 'av1'
+}
 
 function fadeFactor(start: number, dur: number, t: number, fadeIn = 0, fadeOut = 0): number {
   let f = 1
@@ -59,7 +72,7 @@ function useStageSize(aspect: Aspect) {
 }
 
 function LayerVideo({
-  projectId,
+  src,
   clip,
   time,
   playing,
@@ -67,7 +80,7 @@ function LayerVideo({
   scale,
   opacity,
 }: {
-  projectId: string
+  src: string | undefined
   clip: MediaClip | null
   time: number
   playing: boolean
@@ -78,22 +91,10 @@ function LayerVideo({
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const timeRef = useRef(time)
   timeRef.current = time
-  const [useProxy, setUseProxy] = useState(true)
-
-  useEffect(() => {
-    if (!clip) return
-    setUseProxy(!proxyFailed.has(clip.asset_id))
-  }, [clip?.asset_id]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const src = clip
-    ? useProxy
-      ? api.mediaProxyUrl(projectId, clip.asset_id)
-      : api.mediaStreamUrl(projectId, clip.asset_id)
-    : undefined
 
   useEffect(() => {
     const v = videoRef.current
-    if (!v || !clip) return
+    if (!v || !clip || !src) return
     const target = clip.in_s + (timeRef.current - clip.timeline_start_s)
     if (v.readyState >= 1) {
       const maxT = Number.isFinite(v.duration) && v.duration > 0 ? v.duration - 0.02 : target
@@ -106,11 +107,11 @@ function LayerVideo({
         }
       }
     }
-  }, [time, clip?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [time, clip?.id, src]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const v = videoRef.current
-    if (!v || !clip) return
+    if (!v || !clip || !src) return
     if (playing) {
       v.play().catch(() => {})
     } else {
@@ -164,7 +165,7 @@ function LayerVideo({
         }}
         onLoadedMetadata={() => {
           const v = videoRef.current
-          if (!v || !clip) return
+          if (!v || !clip || !src) return
           const target = clip.in_s + (timeRef.current - clip.timeline_start_s)
           const maxT = Number.isFinite(v.duration) && v.duration > 0 ? v.duration - 0.02 : target
           try {
@@ -173,12 +174,6 @@ function LayerVideo({
             /* ignore */
           }
           if (playing) v.play().catch(() => {})
-        }}
-        onError={() => {
-          if (clip && useProxy) {
-            proxyFailed.add(clip.asset_id)
-            setUseProxy(false)
-          }
         }}
       />
       {vignette && <div className="nle-vignette" />}
@@ -338,6 +333,7 @@ function FramingControls({
 
 export default function PreviewStage({
   projectId,
+  assets,
   doc,
   time,
   playing,
@@ -346,6 +342,7 @@ export default function PreviewStage({
   onFramingCommit,
 }: {
   projectId: string
+  assets: MediaAsset[]
   doc: PlanDoc
   time: number
   playing: boolean
@@ -376,6 +373,90 @@ export default function PreviewStage({
   }, [masterVol])
 
   const tracks = useMemo(() => doc.tracks, [doc.tracks])
+
+  const assetsById = useMemo(() => {
+    const map = new Map<string, MediaAsset>()
+    for (const a of assets) map.set(a.id, a)
+    return map
+  }, [assets])
+
+  const [proxyStatus, setProxyStatus] = useState<Record<string, ProxyStatus>>({})
+  const proxyStatusRef = useRef(proxyStatus)
+  useEffect(() => {
+    proxyStatusRef.current = proxyStatus
+  }, [proxyStatus])
+
+  const proxyAssetIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const trk of doc.tracks) {
+      if (trk.kind !== 'video' && trk.kind !== 'overlay') continue
+      for (const c of trk.clips) {
+        if (c.kind === 'media') {
+          const aid = (c as MediaClip).asset_id
+          if (needsBrowserProxy(assetsById.get(aid))) ids.add(aid)
+        }
+      }
+    }
+    return [...ids]
+  }, [doc.tracks, assetsById])
+
+  const proxyKey = proxyAssetIds.join(',')
+
+  useEffect(() => {
+    if (!proxyKey) return
+    let alive = true
+    const ids = proxyKey.split(',')
+    const tick = async () => {
+      for (const aid of ids) {
+        const cur = proxyStatusRef.current[aid]
+        if (cur && (cur.state === 'ready' || cur.state === 'failed' || cur.state === 'not_needed')) continue
+        try {
+          const st = await api.mediaProxyStatus(projectId, aid)
+          if (!alive) return
+          setProxyStatus((prev) => {
+            const old = prev[aid]
+            if (old && old.state === st.state && old.progress === st.progress && old.error === st.error) {
+              return prev
+            }
+            return { ...prev, [aid]: st }
+          })
+        } catch {
+          /* retry on the next tick */
+        }
+      }
+    }
+    void tick()
+    const t = window.setInterval(() => void tick(), 1000)
+    return () => {
+      alive = false
+      window.clearInterval(t)
+    }
+  }, [projectId, proxyKey])
+
+  const pendingProxyId = proxyAssetIds.find((aid) => proxyStatus[aid]?.state !== 'ready') ?? null
+  const pendingProxy = pendingProxyId ? proxyStatus[pendingProxyId] : null
+  const proxyFailed = pendingProxy?.state === 'failed'
+  const previewBlocked = pendingProxyId !== null
+
+  let missingActive: MediaAsset | null = null
+  for (const trk of displayVideoTracks(tracks)) {
+    if (trk.hidden) continue
+    const c = activeClip(trk, time)
+    if (c && c.kind === 'media') {
+      const a = assetsById.get((c as MediaClip).asset_id)
+      if (a?.missing) {
+        missingActive = a
+        break
+      }
+    }
+  }
+  const playbackBlocked = previewBlocked || missingActive !== null
+
+  // Never play audio over a black frame while a preview is still being
+  // prepared or its original is missing: stop playback and explain why.
+  useEffect(() => {
+    if (playbackBlocked && playing) onTogglePlay()
+  }, [playbackBlocked, playing, onTogglePlay])
 
   const cameraAudible = tracks.some(
     (t) => t.kind === 'audio_camera' && !t.muted && !t.hidden && activeClip(t, time) !== null,
@@ -427,10 +508,21 @@ export default function PreviewStage({
               if (trk.hidden) return null
               const c = activeClip(trk, time)
               const clip = c && c.kind === 'media' ? (c as MediaClip) : null
+              let src: string | undefined
+              const asset = clip ? assetsById.get(clip.asset_id) : undefined
+              if (clip) {
+                if (needsBrowserProxy(asset)) {
+                  src = proxyStatus[clip.asset_id]?.state === 'ready'
+                    ? api.mediaProxyUrl(projectId, clip.asset_id)
+                    : undefined
+                } else {
+                  src = api.mediaStreamUrl(projectId, clip.asset_id)
+                }
+              }
               return (
                 <LayerVideo
-                  key={trk.id}
-                  projectId={projectId}
+                  key={`${trk.id}:${asset?.managed_path || ''}:${asset?.missing ? 'missing' : 'ok'}:${src ? 'src' : 'nosrc'}`}
+                  src={src}
                   clip={clip}
                   time={time}
                   playing={playing}
@@ -470,6 +562,38 @@ export default function PreviewStage({
           })}
           {size.w === 0 && null}
         </div>
+        {missingActive ? (
+          <div className="nle-prep-overlay" role="status" aria-live="polite">
+            <span className="nle-job-ico bad" aria-hidden="true">!</span>
+            <strong>Original media is missing</strong>
+            <span className="nle-prep-sub">Registered location: {missingActive.managed_path}</span>
+            <span className="nle-prep-hint">Use Relink Media in the Media panel to restore playback and rendering.</span>
+          </div>
+        ) : previewBlocked ? (
+          <div className="nle-prep-overlay" role="status" aria-live="polite">
+            {proxyFailed ? (
+              <span className="nle-job-ico bad" aria-hidden="true">!</span>
+            ) : (
+              <span className="nle-spinner" aria-hidden="true" />
+            )}
+            <strong>
+              {proxyFailed ? 'Could not prepare video preview' : 'Preparing video preview…'}
+            </strong>
+            <span className="nle-prep-sub">
+              {proxyFailed
+                ? (pendingProxy?.error || 'The preview conversion failed — check the backend log.')
+                : `Optimizing source clip once · ${Math.max(0, Math.min(100, pendingProxy?.progress ?? 0))}%`}
+            </span>
+            {!proxyFailed && (
+              <div className="nle-prep-bar" aria-hidden="true">
+                <i style={{ width: `${Math.max(2, Math.min(100, pendingProxy?.progress ?? 0))}%` }} />
+              </div>
+            )}
+            {!proxyFailed && (
+              <span className="nle-prep-hint">Playback unlocks automatically when this finishes.</span>
+            )}
+          </div>
+        ) : null}
         {framingOpen && (
           <FramingControls
             framing={doc.framing}
@@ -542,7 +666,14 @@ export default function PreviewStage({
             <button type="button" className="nle-icon-btn" onClick={() => jump(-1)} aria-label="Previous cut" title="Previous cut">
               <svg viewBox="0 0 20 20" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M4 4h2v12H4zM16 4v12l-9-6z" /></svg>
             </button>
-            <button type="button" className="nle-play-btn" onClick={onTogglePlay} aria-label={playing ? 'Pause' : 'Play'} title={playing ? 'Pause (Space)' : 'Play (Space)'}>
+            <button
+              type="button"
+              className="nle-play-btn"
+              onClick={onTogglePlay}
+              disabled={playbackBlocked}
+              aria-label={missingActive ? 'Original media missing' : previewBlocked ? 'Preparing video preview' : playing ? 'Pause' : 'Play'}
+              title={missingActive ? 'Original media missing — relink it in the Media panel' : previewBlocked ? 'Preparing video preview…' : playing ? 'Pause (Space)' : 'Play (Space)'}
+            >
               {playing ? (
                 <svg viewBox="0 0 20 20" width="20" height="20" fill="currentColor" aria-hidden="true"><rect x="4.5" y="3.5" width="4" height="13" rx="1" /><rect x="11.5" y="3.5" width="4" height="13" rx="1" /></svg>
               ) : (

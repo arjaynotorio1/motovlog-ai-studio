@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -7,7 +8,7 @@ from sqlalchemy.orm import Session
 from ..config import AUDIO_EXTS
 from ..db import get_db
 from ..editor import media_cache
-from ..models import MediaAsset
+from ..models import MediaAsset, utcnow_iso
 from .helpers import error, is_inside
 from .routes_artifacts import _open_shared
 from .routes_projects import get_project_or_404
@@ -23,13 +24,24 @@ CONTENT_TYPES = {
 
 
 def _asset_or_404(db: Session, project, asset_id: str) -> tuple[MediaAsset, Path]:
+    """Resolve a media asset to its registered original path.
+
+    Linked originals may live anywhere the user keeps them (other drives,
+    external disks, SD cards); the path comes only from the DB, never from a
+    request parameter or the AI Director.
+    """
     asset = db.get(MediaAsset, asset_id)
     if asset is None or asset.project_id != project.id:
         raise error(404, "not_found", f"media asset {asset_id} not found in this project")
-    input_dir = (Path(project.root_path) / "INPUT").resolve()
-    path = Path(asset.managed_path).resolve()
-    if not is_inside(path, input_dir) or not path.is_file():
-        raise error(404, "file_missing", "media file missing on disk")
+    try:
+        path = Path(asset.managed_path).resolve()
+    except OSError:
+        path = Path(asset.managed_path)
+    if not path.is_file():
+        if not asset.missing_since:
+            asset.missing_since = utcnow_iso()
+            db.commit()
+        raise error(404, "file_missing", f"original media file is missing: {asset.managed_path}")
     return asset, path
 
 
@@ -115,6 +127,21 @@ def media_stream(project_id: str, asset_id: str, request: Request, db: Session =
     project = get_project_or_404(project_id, db)
     _, path = _asset_or_404(db, project, asset_id)
     return _stream(path, request)
+
+
+@router.get("/media/{asset_id}/proxy/status")
+def media_proxy_status(project_id: str, asset_id: str, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    asset, path = _asset_or_404(db, project, asset_id)
+    entry = json.loads(asset.probe_json) if asset.probe_json else None
+    needed = media_cache.needs_browser_proxy(entry)
+    if not needed:
+        return {"needs_proxy": False, "state": "not_needed", "progress": 100, "error": None}
+    st = media_cache.proxy_status(asset_id, path)
+    if st.get("state") == "missing":
+        media_cache.start_proxy_async(asset_id, path)
+        st = media_cache.proxy_status(asset_id, path)
+    return {"needs_proxy": True, **st}
 
 
 @router.get("/media/{asset_id}/proxy")

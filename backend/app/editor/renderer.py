@@ -399,10 +399,17 @@ def ffprobe_info(path: Path) -> dict:
         return {"duration_s": 0.0, "width": 0, "height": 0}
 
 
-def place_final(cut: Path, project_root: Path, platform: str) -> Path:
-    final_dir = project_root / "FINAL" / platform
+FINAL_FILENAMES = {
+    "9:16": "Vertical_9x16.mp4",
+    "16:9": "Landscape_16x9.mp4",
+}
+
+
+def place_final(cut: Path, project_root: Path, platform: str, aspect: str = "9:16") -> Path:
+    final_dir = project_root / "FINAL"
     final_dir.mkdir(parents=True, exist_ok=True)
-    dst = final_dir / "timeline.mp4"
+    name = FINAL_FILENAMES.get(aspect, f"timeline_{aspect.replace(':', 'x')}.mp4")
+    dst = final_dir / name
     for _ in range(4):
         try:
             if dst.exists():
@@ -437,7 +444,7 @@ def render_timeline(
         raise RenderError("cancelled")
     if code != 0 or not cut.is_file() or cut.stat().st_size == 0:
         raise RenderError(f"ffmpeg failed with exit code {code}")
-    final = place_final(cut, project_root, platform)
+    final = place_final(cut, project_root, platform, aspect)
     reports = project_root / "REPORTS"
     reports.mkdir(parents=True, exist_ok=True)
     report = {

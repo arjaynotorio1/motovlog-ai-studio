@@ -84,11 +84,25 @@ def _create_job_internal(db: Session, project_id: str, job_type: str, options: d
             from ..editor import service as plan_service
             if mf not in plan_service.music_list(project):
                 raise error(400, "music_missing", f"music file not found in AUDIO/music: {mf}")
+        from ..config import VIDEO_EXTS
+        input_dir = Path(project.root_path) / "INPUT"
+        local_inputs = []
+        if input_dir.is_dir():
+            local_inputs = [
+                p for p in input_dir.rglob("*")
+                if p.is_file() and p.suffix.lower() in VIDEO_EXTS and not p.name.startswith(".")
+            ]
         has_media = db.scalars(
             select(MediaAsset).where(MediaAsset.project_id == project.id).limit(1)
         ).first()
         if not has_media:
-            raise error(409, "no_media", "import at least one clip into INPUT/ before running a job")
+            raise error(409, "no_media", "import or link at least one clip before running a job")
+        if not local_inputs:
+            raise error(
+                409, "linked_media_only",
+                "Fast Reel works on browser-uploaded project copies in INPUT/. Your originals are linked in place - "
+                "edit the timeline and use Render, or upload a copy if you need the Fast Reel path.",
+            )
 
     active = db.scalars(
         select(Job).where(Job.project_id == project.id, Job.status.in_(["queued", "running"])).limit(1)

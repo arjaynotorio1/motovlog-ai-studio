@@ -10,6 +10,8 @@ from sqlalchemy.orm import Session
 from ..adapters import suite_tools
 from ..config import AUDIO_EXTS, VIDEO_EXTS, settings
 from ..db import get_db
+from ..editor import media_cache
+from ..media_probe import probe_video_file
 from ..models import Job, MediaAsset, Project, new_id, utcnow_iso
 from ..schemas import MediaAssetOut
 from .helpers import error, is_inside
@@ -53,38 +55,100 @@ def _finalize_import(db: Session, project: Project, dest: Path, original_path: s
         project_id=project.id,
         original_path=original_path,
         managed_path=str(dest),
+        storage_mode="copy",
         kind="footage",
         size_bytes=dest.stat().st_size,
         probe_json=json.dumps(entry) if entry else None,
         has_audio=int(entry["has_audio"]) if entry and entry.get("has_audio") is not None else None,
+        missing_since=None,
     )
     db.add(asset)
     db.commit()
     db.refresh(asset)
+    _warm_preview_proxy(asset, entry)
     return _asset_out(asset, warnings)
 
 
-def _ingest(db: Session, project: Project, src: Path, original_path: str | None) -> MediaAssetOut:
-    if not src.is_file():
-        raise error(400, "source_missing", f"file not found: {src}")
-    if src.suffix.lower() == ".insv":
-        raise error(415, "raw_insv", ".insv must be reframed to flat MP4 in Insta360 Studio first")
-    if src.suffix.lower() not in VIDEO_EXTS:
-        raise error(415, "unsupported_type", f"unsupported media type: {src.suffix}")
+def _warm_preview_proxy(asset: MediaAsset, entry: dict | None) -> None:
+    """Start building the browser preview proxy in the background."""
+    try:
+        if Path(asset.managed_path).is_file() and media_cache.needs_browser_proxy(entry):
+            media_cache.start_proxy_async(asset.id, Path(asset.managed_path))
+    except Exception:  # noqa: BLE001 - proxy warming must never break import/list
+        pass
 
-    input_dir = Path(project.root_path) / "INPUT"
-    input_dir.mkdir(parents=True, exist_ok=True)
-    dest = _dedupe(input_dir, src.stem, src.suffix.lower())
-    shutil.copy2(src, dest)
-    return _finalize_import(db, project, dest, original_path)
+
+def _resolve_link_source(raw: object) -> Path:
+    """Validate a user-supplied original path without copying or altering it."""
+    text = str(raw or "").strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        text = text[1:-1].strip()
+    if not text:
+        raise error(400, "missing_source_path", "body must include source_path, or use /media/upload with a file")
+    candidate = Path(text).expanduser()
+    if not candidate.is_absolute():
+        raise error(400, "source_not_absolute", "provide the absolute path of the original video")
+    try:
+        resolved = candidate.resolve(strict=True)
+    except FileNotFoundError:
+        raise error(400, "source_missing", f"file not found: {text}")
+    except OSError as exc:
+        raise error(400, "source_unreadable", f"could not read {text}: {exc}")
+    if not resolved.is_file():
+        raise error(400, "source_missing", f"not a file: {text}")
+    suffix = resolved.suffix.lower()
+    if suffix == ".insv":
+        raise error(415, "raw_insv", ".insv must be reframed to flat MP4 in Insta360 Studio first")
+    if suffix not in VIDEO_EXTS:
+        raise error(415, "unsupported_type", f"unsupported media type: {suffix}; allowed: {sorted(VIDEO_EXTS)}")
+    return resolved
+
+
+def _probe_linked(path: Path) -> tuple[dict, list[str]]:
+    try:
+        return probe_video_file(path)
+    except ValueError as exc:
+        raise error(415, "invalid_media", str(exc))
+
+
+def _finalize_linked(db: Session, project: Project, src: Path) -> MediaAssetOut:
+    entry, warnings = _probe_linked(src)
+    asset = MediaAsset(
+        id=new_id(),
+        project_id=project.id,
+        original_path=str(src),
+        managed_path=str(src),
+        storage_mode="linked",
+        kind="footage",
+        size_bytes=src.stat().st_size,
+        probe_json=json.dumps(entry),
+        has_audio=1 if entry.get("has_audio") else 0,
+        missing_since=None,
+    )
+    db.add(asset)
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    db.refresh(asset)
+    _warm_preview_proxy(asset, entry)
+    return _asset_out(asset, warnings)
 
 
 def _asset_out(asset: MediaAsset, warnings: list[str] | None = None) -> MediaAssetOut:
     entry = json.loads(asset.probe_json) if asset.probe_json else None
+    path = Path(asset.managed_path)
+    mode = asset.storage_mode or "copy"
+    missing = not path.is_file()
     return MediaAssetOut(
         id=asset.id,
-        filename=Path(asset.managed_path).name,
+        filename=path.name,
         managed_path=asset.managed_path,
+        original_path=asset.original_path,
+        storage_mode="linked" if mode == "linked" else "copy",
+        linked=mode == "linked",
+        missing=missing,
         kind=asset.kind,
         size_bytes=asset.size_bytes,
         probe=entry,
@@ -96,12 +160,10 @@ def _asset_out(asset: MediaAsset, warnings: list[str] | None = None) -> MediaAss
 
 @router.post("", status_code=201)
 def import_media(project_id: str, body: dict, db: Session = Depends(get_db)):
+    """Register an existing original file in place (no copy, no move)."""
     project = get_project_or_404(project_id, db)
-    source_path = (body or {}).get("source_path")
-    if not source_path:
-        raise error(400, "missing_source_path", "body must include source_path, or use the /media/upload endpoint with a file")
-    src = Path(source_path)
-    return _ingest(db, project, src, str(src)).model_dump()
+    src = _resolve_link_source((body or {}).get("source_path"))
+    return _finalize_linked(db, project, src).model_dump()
 
 
 @router.post("/upload", status_code=201)
@@ -122,7 +184,10 @@ def upload_footage(project_id: str, file: UploadFile, db: Session = Depends(get_
         with dest.open("wb") as out:
             shutil.copyfileobj(file.file, out, length=1024 * 1024)
     finally:
-        file.close()
+        try:
+            file.file.close()
+        except Exception:  # noqa: BLE001
+            pass
     if dest.stat().st_size == 0:
         dest.unlink()
         raise error(400, "empty_file", "uploaded file is empty")
@@ -135,7 +200,23 @@ def list_media(project_id: str, db: Session = Depends(get_db)):
     rows = db.scalars(
         select(MediaAsset).where(MediaAsset.project_id == project.id).order_by(MediaAsset.created_at)
     ).all()
-    return {"assets": [_asset_out(a).model_dump() for a in rows]}
+    out = []
+    dirty = False
+    for a in rows:
+        exists = Path(a.managed_path).is_file()
+        if exists and a.missing_since:
+            a.missing_since = None
+            dirty = True
+        elif not exists and not a.missing_since:
+            a.missing_since = utcnow_iso()
+            dirty = True
+        entry = json.loads(a.probe_json) if a.probe_json else None
+        if exists:
+            _warm_preview_proxy(a, entry)
+        out.append(_asset_out(a).model_dump())
+    if dirty:
+        db.commit()
+    return {"assets": out}
 
 
 @router.post("/music", status_code=201)
@@ -158,16 +239,65 @@ async def upload_music(project_id: str, file: UploadFile, db: Session = Depends(
     dest = _dedupe(music_dir, safe_stem, suffix)
     dest.write_bytes(data)
 
-    rescan = suite_tools.project_state(project.root_path, "rescan")
-    if not rescan.ok:
-        raise error(500, "rescan_failed", f"project_state rescan exited {rescan.returncode}\n{rescan.output[-1500:]}")
-
     return {
         "filename": dest.name,
         "managed_path": str(dest),
         "size_bytes": len(data),
         "original_name": original_name,
     }
+
+
+@router.post("/{asset_id}/relink")
+def relink_media(project_id: str, asset_id: str, body: dict, db: Session = Depends(get_db)):
+    """Point a missing asset at its moved/renamed original (keeps asset id)."""
+    project = get_project_or_404(project_id, db)
+    asset = db.get(MediaAsset, asset_id)
+    if asset is None or asset.project_id != project.id:
+        raise error(404, "not_found", f"media asset {asset_id} not found in this project")
+    active = db.scalars(
+        select(Job).where(Job.project_id == project.id, Job.status.in_(["queued", "running"])).limit(1)
+    ).first()
+    if active:
+        raise error(
+            409, "job_active",
+            f"project has an active job ({active.id}, {active.status}); cancel it before relinking media",
+        )
+    src = _resolve_link_source((body or {}).get("source_path"))
+    entry, warnings = _probe_linked(src)
+
+    old: dict = {}
+    if asset.probe_json:
+        try:
+            old = json.loads(asset.probe_json) or {}
+        except json.JSONDecodeError:
+            old = {}
+    old_dur = float(old.get("duration") or 0.0)
+    new_dur = float(entry.get("duration") or 0.0)
+    if old_dur > 0 and new_dur > 0 and abs(new_dur - old_dur) > max(0.75, old_dur * 0.02):
+        raise error(
+            409, "relink_mismatch",
+            f"replacement duration {new_dur:.2f}s does not match the registered clip "
+            f"({old_dur:.2f}s) - refusing to substitute another file",
+        )
+    old_w, old_h = int(old.get("width") or 0), int(old.get("height") or 0)
+    if old_w and old_h and (int(entry.get("width") or 0), int(entry.get("height") or 0)) != (old_w, old_h):
+        raise error(
+            409, "relink_mismatch",
+            f"replacement resolution {entry.get('width')}x{entry.get('height')} does not match "
+            f"the registered clip ({old_w}x{old_h}) - refusing to substitute another file",
+        )
+
+    asset.managed_path = str(src)
+    asset.original_path = str(src)
+    asset.storage_mode = "linked"
+    asset.size_bytes = src.stat().st_size
+    asset.probe_json = json.dumps(entry)
+    asset.has_audio = 1 if entry.get("has_audio") else 0
+    asset.missing_since = None
+    db.commit()
+    db.refresh(asset)
+    _warm_preview_proxy(asset, entry)
+    return _asset_out(asset, warnings).model_dump()
 
 
 @router.delete("/{asset_id}")
@@ -187,18 +317,22 @@ def delete_media(project_id: str, asset_id: str, db: Session = Depends(get_db)):
         )
 
     filename = Path(asset.managed_path).name
-    path = Path(asset.managed_path).resolve()
-    input_dir = (Path(project.root_path) / "INPUT").resolve()
-    if is_inside(path, input_dir) and path.is_file():
-        try:
-            path.unlink()
-        except OSError as exc:
-            raise error(409, "file_locked", f"could not remove the clip file (it is in use): {exc}")
+    mode = asset.storage_mode or "copy"
+    if mode != "linked":
+        # Only project-local copies created by browser upload are deletable.
+        path = Path(asset.managed_path).resolve()
+        input_dir = (Path(project.root_path) / "INPUT").resolve()
+        if is_inside(path, input_dir) and path.is_file():
+            try:
+                path.unlink()
+            except OSError as exc:
+                raise error(409, "file_locked", f"could not remove the clip file (it is in use): {exc}")
 
     db.delete(asset)
     db.commit()
 
-    rescan = suite_tools.project_state(project.root_path, "rescan")
-    if not rescan.ok:
-        raise error(500, "rescan_failed", f"project_state rescan exited {rescan.returncode}\n{rescan.output[-1500:]}")
-    return {"deleted_id": asset_id, "filename": filename}
+    if mode != "linked":
+        rescan = suite_tools.project_state(project.root_path, "rescan")
+        if not rescan.ok:
+            raise error(500, "rescan_failed", f"project_state rescan exited {rescan.returncode}\n{rescan.output[-1500:]}")
+    return {"deleted_id": asset_id, "filename": filename, "original_kept": mode == "linked"}

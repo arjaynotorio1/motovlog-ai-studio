@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
-import type { ChatAction, ChatMessage, Provider } from '../api'
+import type { ChatAction, ChatMessage, Job, Provider } from '../api'
 
 const STORAGE_KEY = 'studio.agent.provider'
 
@@ -12,7 +12,50 @@ const PLAN_ACTION_TYPES = new Set([
 ])
 const JOB_ACTION_TYPES = new Set(['render_timeline', 'create_fast_job', 'qc_check', 'retry_job'])
 
+const JOB_TYPE_BY_ACTION: Record<string, string> = {
+  render_timeline: 'timeline',
+  create_fast_job: 'fast_reel',
+  qc_check: 'qc_check',
+}
+
+const JOB_STAGE_LABELS: Record<string, string> = {
+  prepare: 'Preparing timeline',
+  render: 'Rendering tracks',
+  validate: 'Validating output',
+  probe: 'Probing footage',
+  fast_run: 'Building reel',
+  qc_measure: 'Measuring quality',
+  validate_qc: 'Writing QC report',
+}
+
+const ACTIVE_JOB_STATUSES = new Set(['queued', 'running'])
+
 type LocalMessage = ChatMessage & { failed?: boolean }
+
+function jobLabel(jobType?: string): string {
+  switch (jobType) {
+    case 'timeline':
+      return 'Rendering timeline'
+    case 'fast_reel':
+      return 'Cutting fast reel'
+    case 'qc_check':
+      return 'Running QC check'
+    default:
+      return 'Running job'
+  }
+}
+
+function actionJobId(a: ChatAction): string | null {
+  if (!JOB_ACTION_TYPES.has(a.type) || !a.applied || a.failed) return null
+  const r = (a.result || {}) as Record<string, unknown>
+  return typeof r.job_id === 'string' && r.job_id ? r.job_id : null
+}
+
+function actionJobType(a: ChatAction, r: Record<string, unknown>): string {
+  return typeof r.job_type === 'string' && r.job_type
+    ? r.job_type
+    : (JOB_TYPE_BY_ACTION[a.type] || '')
+}
 
 function fmtClockTime(iso: string): string {
   try {
@@ -129,6 +172,74 @@ function CaptionBox({ result }: { result: Record<string, unknown> }) {
   )
 }
 
+function JobProgress({
+  jobId,
+  jobType,
+  job,
+  fallbackStatus,
+}: {
+  jobId: string
+  jobType: string
+  job?: Job
+  fallbackStatus: string
+}) {
+  const status = job?.status ?? fallbackStatus
+  const active = ACTIVE_JOB_STATUSES.has(status)
+  const label = jobLabel(jobType)
+  const stages = job?.stages || []
+  const currentStage = stages.find((s) => ACTIVE_JOB_STATUSES.has(s.status)) || stages[stages.length - 1]
+  const headline = active
+    ? `${label}…`
+    : status === 'succeeded'
+      ? `${label} finished`
+      : status === 'cancelled'
+        ? `${label} cancelled`
+        : `${label} failed`
+  const icon = active ? (
+    <span className="nle-spinner" aria-hidden="true" />
+  ) : (
+    <span className={`nle-job-ico ${status === 'succeeded' ? '' : 'bad'}`} aria-hidden="true">
+      {status === 'succeeded' ? '✓' : '!'}
+    </span>
+  )
+  return (
+    <div className={`nle-job-live ${status}`}>
+      <div className="nle-job-live-head">
+        {icon}
+        <span className="nle-job-live-title">{headline}</span>
+        <span className="nle-job-live-status">{status}</span>
+      </div>
+      {active && (
+        <>
+          <div className="nle-job-live-meta">
+            <span>
+              {currentStage
+                ? `${JOB_STAGE_LABELS[currentStage.name] ?? currentStage.name}`
+                : 'Waiting for a worker'}
+            </span>
+            <span>job {shortId(jobId)}</span>
+          </div>
+          <div className="nle-job-live-bar" aria-hidden="true"><i /></div>
+          {stages.length > 0 && (
+            <div className="nle-job-stages">
+              {stages.map((s) => (
+                <span key={s.name} className={`nle-job-stage ${s.status}`}>
+                  {JOB_STAGE_LABELS[s.name] ?? s.name}
+                </span>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+      {status === 'failed' && (
+        <div className="nle-job-live-meta">
+          <span className="nle-error-text">{job?.error?.slice(0, 180) || `job ${shortId(jobId)} failed — see the job log`}</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function DirectorPanel({
   projectId,
   cursor,
@@ -158,6 +269,8 @@ export default function DirectorPanel({
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
+  const [jobState, setJobState] = useState<Record<string, Job>>({})
+  const jobStateRef = useRef<Record<string, Job>>({})
   const boxRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
 
@@ -201,11 +314,85 @@ export default function DirectorPanel({
     }
   }, [projectId])
 
+  // Jobs launched from chat actions (renders, fast reels, QC, retries) stay
+  // visible inside the message and are polled until they finish.
+  const trackedJobs = useMemo(() => {
+    const out: { id: string; jobType: string; initialStatus: string }[] = []
+    const seen = new Set<string>()
+    for (const m of messages) {
+      for (const a of m.actions || []) {
+        const id = actionJobId(a)
+        if (!id || seen.has(id)) continue
+        seen.add(id)
+        const r = (a.result || {}) as Record<string, unknown>
+        out.push({
+          id,
+          jobType: actionJobType(a, r),
+          initialStatus: typeof r.status === 'string' ? r.status : 'queued',
+        })
+      }
+    }
+    return out
+  }, [messages])
+
+  const trackedJobsKey = trackedJobs.map((j) => `${j.id}:${j.initialStatus}`).join(',')
+
+  useEffect(() => {
+    jobStateRef.current = jobState
+  }, [jobState])
+
+  useEffect(() => {
+    if (!trackedJobsKey) return
+    let alive = true
+    const ids = trackedJobsKey.split(',').map((s) => s.split(':')[0]).filter(Boolean)
+    const tick = async () => {
+      for (const id of ids) {
+        const current = jobStateRef.current[id]
+        if (current && !ACTIVE_JOB_STATUSES.has(current.status)) continue
+        try {
+          const job = await api.getJob(id)
+          if (!alive) return
+          setJobState((prev) => {
+            const old = prev[id]
+            if (
+              old &&
+              old.status === job.status &&
+              old.stages.length === job.stages.length &&
+              old.finished_at === job.finished_at &&
+              old.error === job.error
+            ) {
+              return prev
+            }
+            return { ...prev, [id]: job }
+          })
+        } catch {
+          /* job may belong to a deleted project */
+        }
+      }
+    }
+    void tick()
+    const t = window.setInterval(() => void tick(), 1500)
+    return () => {
+      alive = false
+      window.clearInterval(t)
+    }
+  }, [trackedJobsKey])
+
+  const trackedById = useMemo(() => {
+    const map = new Map<string, { jobType: string; initialStatus: string }>()
+    for (const t of trackedJobs) map.set(t.id, t)
+    return map
+  }, [trackedJobs])
+
+  const activeJobs = trackedJobs.filter((t) =>
+    ACTIVE_JOB_STATUSES.has(jobState[t.id]?.status ?? t.initialStatus),
+  )
+
   useEffect(() => {
     requestAnimationFrame(() => {
       if (boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight
     })
-  }, [messages, sending])
+  }, [messages, sending, activeJobs.length])
 
   const usable = (providers ?? []).filter((p) => p.enabled && p.api_key_set)
   const selected = usable.find((p) => p.id === selectedId) ?? usable[0] ?? null
@@ -432,21 +619,47 @@ export default function DirectorPanel({
                           </div>
                         )
                       }
-                      const badge = action.failed
+                      const jobId = actionJobId(action)
+                      const tracked = jobId ? trackedById.get(jobId) : undefined
+                      const liveJob = jobId ? jobState[jobId] : undefined
+                      const liveStatus = jobId ? (liveJob?.status ?? tracked?.initialStatus ?? '') : ''
+                      const jobType =
+                        tracked?.jobType ??
+                        (action.result && typeof (action.result as Record<string, unknown>).job_type === 'string'
+                          ? String((action.result as Record<string, unknown>).job_type)
+                          : '')
+                      const badge = action.failed || liveStatus === 'failed'
                         ? 'failed'
-                        : action.applied
-                          ? 'executed'
-                          : m.status === 'dismissed'
-                            ? 'dismissed'
-                            : m.status
-                      const detail = actionDetail(action)
+                        : liveStatus && ACTIVE_JOB_STATUSES.has(liveStatus)
+                          ? 'working'
+                          : liveStatus === 'cancelled'
+                            ? 'cancelled'
+                            : action.applied
+                              ? 'executed'
+                              : m.status === 'dismissed'
+                                ? 'dismissed'
+                                : m.status
+                      const detail = jobId
+                        ? `job ${shortId(jobId)}${liveStatus ? ` · ${liveStatus}` : ''}`
+                        : actionDetail(action)
                       return (
                         <div key={idx}>
                           <div className="nle-action-row">
-                            <span className={`nle-action-badge ${badge}`}>{badge}</span>
+                            <span className={`nle-action-badge ${badge}`}>
+                              {badge === 'working' && <span className="nle-spinner tiny" aria-hidden="true" />}
+                              {badge}
+                            </span>
                             <span className="nle-action-desc">{describeAction(action)}</span>
                             {detail && <span className="nle-action-detail">{detail}</span>}
                           </div>
+                          {jobId && tracked && (
+                            <JobProgress
+                              jobId={jobId}
+                              jobType={jobType}
+                              job={liveJob}
+                              fallbackStatus={tracked.initialStatus}
+                            />
+                          )}
                           {action.type === 'generate_caption' && action.result && (
                             <CaptionBox result={action.result as Record<string, unknown>} />
                           )}
@@ -468,12 +681,34 @@ export default function DirectorPanel({
             </div>
           )
         })}
-        {sending && (
-          <div className="nle-chat-msg assistant">
+        {(sending || activeJobs.length > 0) && (
+          <div className="nle-chat-msg assistant nle-working-msg" role="status" aria-live="polite">
             <RobotBadge small />
-            <div className="nle-chat-bubble assistant thinking">
-              <span className="nle-typing-dots"><i /><i /><i /></span>
-              <span className="nle-muted nle-tiny">AI Director is working…</span>
+            <div className="nle-chat-bubble assistant thinking nle-working-bubble">
+              <span className="nle-spinner" aria-hidden="true" />
+              <div className="nle-working-text">
+                {sending && (
+                  <strong className="nle-working-title nle-thinking-line">
+                    <span>AI Director is thinking</span>
+                    <span className="nle-typing-dots" aria-hidden="true"><i /><i /><i /></span>
+                  </strong>
+                )}
+                {activeJobs.map((t) => {
+                  const job = jobState[t.id]
+                  const stage = job?.stages.find((s) => ACTIVE_JOB_STATUSES.has(s.status))
+                  const statusText = job?.status ?? t.initialStatus
+                  return (
+                    <span className="nle-working-line" key={t.id}>
+                      <strong>{jobLabel(t.jobType)}…</strong>
+                      <em>
+                        {stage ? `${JOB_STAGE_LABELS[stage.name] ?? stage.name} · ` : ''}
+                        job {shortId(t.id)} · {statusText}
+                      </em>
+                      <span className="nle-job-live-bar" aria-hidden="true"><i /></span>
+                    </span>
+                  )
+                })}
+              </div>
             </div>
           </div>
         )}

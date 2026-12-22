@@ -5,7 +5,9 @@ cached outside the project so the suite's INPUT/REFERENCES stay untouched.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -48,6 +50,22 @@ def _stamp(path: Path) -> str:
     return f"{st.st_size}-{int(st.st_mtime)}"
 
 
+def source_key(path: Path) -> str:
+    """Stable key for a source file location (case-insensitive on Windows).
+
+    Cache entries are keyed by location + file stamp + processing settings, so
+    multiple projects referencing the same original share derivatives and a
+    moved/replaced file gets fresh derivatives.
+    """
+    resolved = str(path.resolve()) if path.exists() else str(path.absolute())
+    norm = os.path.normcase(resolved)
+    return hashlib.sha1(norm.encode("utf-8")).hexdigest()[:20]
+
+
+def _key(path: Path, settings: str) -> str:
+    return f"{source_key(path)}-{_stamp(path)}-{settings}"
+
+
 def _ensure_dir(p: Path) -> Path:
     p.mkdir(parents=True, exist_ok=True)
     return p
@@ -64,8 +82,13 @@ def probe_duration(path: Path) -> float:
         return 0.0
 
 
+THUMB_SETTINGS = "w480-q4-v1"
+WAVE_SETTINGS = "sr8000-b600-v1"
+PROXY_SETTINGS = "h480-fps30-x264u-crf28-v2"
+
+
 def thumb_file(asset_id: str, path: Path, t: float) -> Path:
-    key = f"{asset_id}-{_stamp(path)}"
+    key = _key(path, THUMB_SETTINGS)
     t_ms = int(max(0.0, float(t)) * 1000)
     return _ensure_dir(THUMB_DIR / key) / f"t{t_ms}.jpg"
 
@@ -88,7 +111,7 @@ def ensure_thumb(asset_id: str, path: Path, t: float) -> Path:
 
 
 def waveform_file(asset_id: str, path: Path) -> Path:
-    key = f"{asset_id}-{_stamp(path)}"
+    key = _key(path, WAVE_SETTINGS)
     return _ensure_dir(WAVE_DIR) / f"{key}.json"
 
 
@@ -129,29 +152,186 @@ def ensure_waveform(asset_id: str, path: Path) -> dict:
 
 
 def proxy_file(asset_id: str, path: Path) -> Path:
-    key = f"{asset_id}-{_stamp(path)}"
+    key = _key(path, PROXY_SETTINGS)
     return _ensure_dir(PROXY_DIR) / f"{key}.mp4"
+
+
+_PROXY_STATE: dict[str, dict] = {}
+_PROXY_JOBS: set[str] = set()
+_SAFE_PIX_FMTS = {"yuv420p", "yuvj420p", "nv12"}
+
+
+def needs_browser_proxy(entry: dict | None) -> bool:
+    """True when Chromium cannot reliably decode this source directly.
+
+    HEVC and 10-bit H.264 play audio but stay black in Chromium under many
+    Windows setups, so those need a one-time H.264 proxy before previewing.
+    """
+    if not isinstance(entry, dict):
+        return False
+    vcodec = str(entry.get("vcodec") or "").strip().lower()
+    if not vcodec:
+        return False
+    if vcodec in ("h264", "avc1"):
+        pix = str(entry.get("pix_fmt") or "").strip().lower()
+        return bool(pix) and pix not in _SAFE_PIX_FMTS
+    return vcodec not in ("vp8", "vp9", "av1")
+
+
+def _proxy_set(key: str, *, state: str, progress: int, error: str | None = None) -> None:
+    with _guard:
+        _PROXY_STATE[key] = {"state": state, "progress": max(0, min(100, int(progress))), "error": error}
+
+
+def _probe_vcodec(path: Path) -> str:
+    try:
+        out = subprocess.run(
+            [_ffprobe(), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name",
+             "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, timeout=30,
+        ).stdout.strip().lower()
+        return out
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _run_proxy_attempt(cmd: list[str], tmp: Path, key: str, duration: float) -> tuple[bool, str]:
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            encoding="utf-8", errors="replace", bufsize=1,
+        )
+    except OSError as exc:
+        return False, str(exc)
+    last_pct = 0
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            line = line.strip()
+            if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
+                try:
+                    micros = int(line.split("=", 1)[1])
+                except ValueError:
+                    continue
+                if duration > 0 and micros > 0:
+                    pct = min(99, int((micros / 1_000_000.0) / duration * 100))
+                    if pct > last_pct:
+                        last_pct = pct
+                        _proxy_set(key, state="running", progress=pct)
+        err = proc.stderr.read() if proc.stderr is not None else ""
+        rc = proc.wait()
+    except Exception as exc:  # noqa: BLE001
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        return False, str(exc)
+    if rc != 0:
+        return False, (err or f"ffmpeg exited {rc}").strip()[-500:]
+    if not tmp.is_file() or tmp.stat().st_size == 0:
+        return False, "ffmpeg produced no proxy output"
+    return True, ""
+
+
+def _proxy_commands(path: Path, tmp: Path, codec: str) -> list[list[str]]:
+    cmds: list[list[str]] = []
+    # NVIDIA hardware decode/encode is ~3x faster on long 50fps HEVC clips;
+    # it fails fast on machines without it and we fall back to CPU libx264.
+    if codec in ("hevc", "h264"):
+        decoder = "hevc_cuvid" if codec == "hevc" else "h264_cuvid"
+        cmds.append(
+            [_ffmpeg(), "-y", "-v", "error", "-progress", "pipe:1", "-nostats",
+             "-c:v", decoder, "-i", str(path),
+             "-map", "0:v:0", "-map", "0:a:0?",
+             "-vf", "scale=-2:480,fps=30",
+             "-c:v", "h264_nvenc", "-preset", "p1", "-cq", "28",
+             "-pix_fmt", "yuv420p",
+             "-c:a", "aac", "-b:a", "96k",
+             "-movflags", "+faststart", str(tmp)]
+        )
+    cmds.append(
+        [_ffmpeg(), "-y", "-v", "error", "-progress", "pipe:1", "-nostats",
+         "-i", str(path),
+         "-map", "0:v:0", "-map", "0:a:0?",
+         "-vf", "scale=-2:480,fps=30",
+         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-b:a", "96k",
+         "-movflags", "+faststart", str(tmp)]
+    )
+    return cmds
 
 
 def ensure_proxy(asset_id: str, path: Path) -> Path:
     dest = proxy_file(asset_id, path)
+    key = dest.name
     with _lock(f"proxy:{dest}"):
         if dest.is_file() and dest.stat().st_size > 0:
+            _proxy_set(key, state="ready", progress=100, error=None)
             return dest
         tmp = dest.with_suffix(".tmp.mp4")
-        proc = subprocess.run(
-            [_ffmpeg(), "-y", "-v", "error", "-i", str(path),
-             "-map", "0:v:0", "-map", "0:a:0?",
-             "-vf", "scale=-2:480", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
-             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k",
-             "-movflags", "+faststart", str(tmp)],
-            capture_output=True, text=True, timeout=1800,
-        )
-        if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
+        duration = probe_duration(path)
+        codec = _probe_vcodec(path)
+        _proxy_set(key, state="running", progress=0, error=None)
+        last_err = "proxy generation failed"
+        for cmd in _proxy_commands(path, tmp, codec):
             try:
-                tmp.unlink()
+                if tmp.exists():
+                    tmp.unlink()
             except OSError:
                 pass
-            raise RuntimeError(f"proxy generation failed: {proc.stderr.strip()[:300]}")
-        tmp.replace(dest)
-        return dest
+            _proxy_set(key, state="running", progress=0, error=None)
+            ok, err = _run_proxy_attempt(cmd, tmp, key, duration)
+            if ok:
+                tmp.replace(dest)
+                _proxy_set(key, state="ready", progress=100, error=None)
+                return dest
+            last_err = err or last_err
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        _proxy_set(key, state="failed", progress=0, error=last_err[:300])
+        raise RuntimeError(f"proxy generation failed: {last_err[:300]}")
+
+
+def _proxy_worker(asset_id: str, path: Path) -> None:
+    dest = proxy_file(asset_id, path)
+    key = dest.name
+    try:
+        ensure_proxy(asset_id, path)
+    except Exception as exc:  # noqa: BLE001
+        _proxy_set(key, state="failed", progress=0, error=str(exc)[:300])
+    finally:
+        with _guard:
+            _PROXY_JOBS.discard(key)
+
+
+def start_proxy_async(asset_id: str, path: Path) -> None:
+    """Warm the preview proxy in the background without blocking API requests."""
+    dest = proxy_file(asset_id, path)
+    key = dest.name
+    if dest.is_file() and dest.stat().st_size > 0:
+        _proxy_set(key, state="ready", progress=100, error=None)
+        return
+    with _guard:
+        existing = _PROXY_STATE.get(key)
+        if key in _PROXY_JOBS or (existing and existing.get("state") == "failed"):
+            return
+        _PROXY_JOBS.add(key)
+        _PROXY_STATE[key] = {"state": "queued", "progress": 0, "error": None}
+    threading.Thread(target=_proxy_worker, args=(asset_id, path), daemon=True, name=f"proxy-{asset_id[:8]}").start()
+
+
+def proxy_status(asset_id: str, path: Path) -> dict:
+    dest = proxy_file(asset_id, path)
+    key = dest.name
+    if dest.is_file() and dest.stat().st_size > 0:
+        return {"state": "ready", "progress": 100, "error": None}
+    with _guard:
+        st = _PROXY_STATE.get(key)
+        if st:
+            return dict(st)
+        if key in _PROXY_JOBS:
+            return {"state": "queued", "progress": 0, "error": None}
+    return {"state": "missing", "progress": 0, "error": None}

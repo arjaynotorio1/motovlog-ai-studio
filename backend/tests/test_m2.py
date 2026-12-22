@@ -1,6 +1,6 @@
 import json
 
-from tests.conftest import poll_job
+from tests.conftest import poll_job, upload_fixture
 
 
 def _run_fast_reel(client, project_id: str, duration: float = 6) -> dict:
@@ -15,7 +15,7 @@ def _run_fast_reel(client, project_id: str, duration: float = 6) -> dict:
 def test_rerun_is_safe_and_versions_outputs(client, fixture_clip):
     r = client.post("/api/projects", json={"name": "Rerun Safety", "duration_s": 10})
     project = r.json()
-    r = client.post(f"/api/projects/{project['id']}/media", json={"source_path": str(fixture_clip)})
+    r = upload_fixture(client, project['id'], fixture_clip)
     assert r.status_code == 201, r.text
 
     job1 = _run_fast_reel(client, project["id"])
@@ -38,7 +38,7 @@ def test_rerun_is_safe_and_versions_outputs(client, fixture_clip):
 def test_job_history_and_retry(client, fixture_clip, db_session):
     r = client.post("/api/projects", json={"name": "History Retry", "duration_s": 10})
     project = r.json()
-    client.post(f"/api/projects/{project['id']}/media", json={"source_path": str(fixture_clip)})
+    upload_fixture(client, project['id'], fixture_clip)
 
     job1 = _run_fast_reel(client, project["id"])
     assert job1["status"] == "succeeded"
@@ -72,7 +72,7 @@ def test_job_history_and_retry(client, fixture_clip, db_session):
 def test_approval_flow(client, fixture_clip):
     r = client.post("/api/projects", json={"name": "Approvals", "duration_s": 10})
     project = r.json()
-    client.post(f"/api/projects/{project['id']}/media", json={"source_path": str(fixture_clip)})
+    upload_fixture(client, project['id'], fixture_clip)
     job = _run_fast_reel(client, project["id"])
     assert job["status"] == "succeeded"
 
@@ -117,7 +117,7 @@ def test_approval_flow(client, fixture_clip):
 def test_qc_check_end_to_end(client, fixture_clip):
     r = client.post("/api/projects", json={"name": "QC Check", "duration_s": 10})
     project = r.json()
-    client.post(f"/api/projects/{project['id']}/media", json={"source_path": str(fixture_clip)})
+    upload_fixture(client, project['id'], fixture_clip)
     job = _run_fast_reel(client, project["id"])
     assert job["status"] == "succeeded"
 
@@ -146,7 +146,7 @@ def test_qc_check_end_to_end(client, fixture_clip):
 def test_qc_check_rejects_foreign_artifact(client, fixture_clip):
     r = client.post("/api/projects", json={"name": "QC Foreign A", "duration_s": 10})
     p1 = r.json()
-    client.post(f"/api/projects/{p1['id']}/media", json={"source_path": str(fixture_clip)})
+    upload_fixture(client, p1['id'], fixture_clip)
     job = _run_fast_reel(client, p1["id"])
     assert job["status"] == "succeeded"
     r = client.get(f"/api/projects/{p1['id']}/artifacts")
@@ -154,7 +154,7 @@ def test_qc_check_rejects_foreign_artifact(client, fixture_clip):
 
     r = client.post("/api/projects", json={"name": "QC Foreign B", "duration_s": 10})
     p2 = r.json()
-    client.post(f"/api/projects/{p2['id']}/media", json={"source_path": str(fixture_clip)})
+    upload_fixture(client, p2['id'], fixture_clip)
 
     r = client.post(
         f"/api/projects/{p2['id']}/jobs",

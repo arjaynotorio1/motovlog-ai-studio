@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
 import type { AssetAnalysis, MediaAsset, MusicFile } from '../api'
+import ConfirmDialog from '../components/ConfirmDialog'
 import { Waveform } from './MediaBits'
 import type { Effect, MediaClip, PlanDoc, TitleClip, TitleStyle } from './types'
 import {
@@ -28,13 +29,14 @@ interface LeftPanelProps {
   onTab: (t: EditorTab) => void
   assets: MediaAsset[]
   uploading: boolean
-  onUploadFootage: (file: File) => void
+  onUploadFootage: (file: File) => void | Promise<void>
   onImportPath: (path: string) => Promise<boolean>
+  onRelinkAsset: (assetId: string, path: string) => Promise<MediaAsset | null>
   onDeleteAsset: (asset: MediaAsset) => void
   onAddAssetAtPlayhead: (asset: MediaAsset) => void
   musicFiles: MusicFile[]
   uploadingMusic: boolean
-  onUploadMusic: (file: File) => void
+  onUploadMusic: (file: File) => void | Promise<void>
   onAddMusicAtPlayhead: (file: string) => void
   musicDur: Record<string, number>
   onMusicDuration: (file: string, dur: number) => void
@@ -73,8 +75,99 @@ function TabIcon({ name }: { name: string }) {
   }
 }
 
+const VIDEO_DROP_EXTS = ['.mp4', '.mov', '.m4v', '.mkv', '.webm']
+const AUDIO_DROP_EXTS = ['.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg']
+
+function fileExt(name: string): string {
+  const i = name.lastIndexOf('.')
+  return i >= 0 ? name.slice(i).toLowerCase() : ''
+}
+
+function fileMatchesKind(file: File, kind: 'media' | 'audio'): boolean {
+  const ext = fileExt(file.name)
+  if (kind === 'media') {
+    return VIDEO_DROP_EXTS.includes(ext) || (!!file.type && file.type.toLowerCase().startsWith('video/'))
+  }
+  return AUDIO_DROP_EXTS.includes(ext) || (!!file.type && file.type.toLowerCase().startsWith('audio/'))
+}
+
 export default function LeftPanel(props: LeftPanelProps) {
   const { tab, onTab } = props
+  const canDropFiles = tab === 'media' || tab === 'audio'
+  const [dropActive, setDropActive] = useState(false)
+  const [dropError, setDropError] = useState('')
+  const dragDepth = useRef(0)
+
+  const isFileDrag = (e: React.DragEvent) => {
+    const types = e.dataTransfer?.types
+    if (!types) return false
+    for (let i = 0; i < types.length; i += 1) {
+      if (types[i] === 'Files') return true
+    }
+    return false
+  }
+
+  const clearDrop = () => {
+    dragDepth.current = 0
+    setDropActive(false)
+  }
+
+  const onDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!canDropFiles || !isFileDrag(e)) return
+    e.preventDefault()
+    dragDepth.current += 1
+    setDropActive(true)
+    setDropError('')
+  }
+
+  const onDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!canDropFiles || !isFileDrag(e)) return
+    e.preventDefault()
+    e.stopPropagation()
+    e.dataTransfer.dropEffect = 'copy'
+    if (!dropActive) setDropActive(true)
+  }
+
+  const onDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!canDropFiles || !isFileDrag(e)) return
+    e.preventDefault()
+    dragDepth.current = Math.max(0, dragDepth.current - 1)
+    if (dragDepth.current === 0) setDropActive(false)
+  }
+
+  const onDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    if (!canDropFiles || !isFileDrag(e)) return
+    e.preventDefault()
+    e.stopPropagation()
+    clearDrop()
+    setDropError('')
+    const kind = tab === 'audio' ? 'audio' : 'media'
+    const files = Array.from(e.dataTransfer?.files || [])
+    if (files.length === 0) return
+    const accepted = files.filter((f) => fileMatchesKind(f, kind))
+    const rejected = files.filter((f) => !fileMatchesKind(f, kind))
+    if (accepted.length === 0) {
+      setDropError(
+        kind === 'media'
+          ? 'Drop a video file here (.mp4, .mov, .m4v, .mkv or .webm).'
+          : 'Drop an audio file here (.mp3, .wav, .m4a, .aac, .flac or .ogg).',
+      )
+      return
+    }
+    if (rejected.length > 0) {
+      const names = rejected.slice(0, 2).map((f) => f.name).join(', ')
+      setDropError(`Skipped ${rejected.length} unsupported file${rejected.length === 1 ? '' : 's'} (${names}${rejected.length > 2 ? ', …' : ''}).`)
+    }
+    for (const file of accepted) {
+      try {
+        if (kind === 'media') await props.onUploadFootage(file)
+        else await props.onUploadMusic(file)
+      } catch (err: any) {
+        setDropError(err?.message || `Could not upload '${file.name}'`)
+      }
+    }
+  }
+
   return (
     <aside className="nle-left" aria-label="Editing tools">
       <div className="nle-tabs" role="tablist">
@@ -85,30 +178,57 @@ export default function LeftPanel(props: LeftPanelProps) {
             role="tab"
             aria-selected={tab === t.id}
             className={`nle-tab ${tab === t.id ? 'active' : ''}`}
-            onClick={() => onTab(t.id)}
+            onClick={() => {
+              setDropError('')
+              clearDrop()
+              onTab(t.id)
+            }}
           >
             <TabIcon name={t.icon} />
             <span>{t.label}</span>
           </button>
         ))}
       </div>
-      <div className="nle-tab-body">
+      <div
+        className={`nle-tab-body${dropActive ? ' drop-active' : ''}`}
+        onDragEnter={onDragEnter}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
+      >
+        {dropError && (
+          <div className="nle-drop-error" role="alert">
+            {dropError}
+            <button type="button" className="nle-drop-error-close" onClick={() => setDropError('')} aria-label="Dismiss drop message">×</button>
+          </div>
+        )}
         {tab === 'media' && <MediaTab {...props} />}
         {tab === 'audio' && <AudioTab {...props} />}
         {tab === 'titles' && <TitlesTab {...props} />}
         {tab === 'transitions' && <TransitionsTab {...props} />}
         {tab === 'effects' && <EffectsTab {...props} />}
+        {dropActive && canDropFiles && (
+          <div className="nle-drop-overlay" role="status" aria-live="polite">
+            <span className="nle-drop-icon" aria-hidden="true">⤓</span>
+            <strong>{tab === 'media' ? 'Drop video to upload' : 'Drop music to upload'}</strong>
+            <span>{tab === 'media' ? 'Adds the file to this project and the timeline.' : 'Adds the track to this project’s music list.'}</span>
+          </div>
+        )}
       </div>
     </aside>
   )
 }
 
 function MediaTab(props: LeftPanelProps) {
-  const { projectId, assets, uploading, onUploadFootage, onImportPath, onDeleteAsset, onAddAssetAtPlayhead } = props
+  const { projectId, assets, uploading, onUploadFootage, onImportPath, onRelinkAsset, onDeleteAsset, onAddAssetAtPlayhead } = props
   const [query, setQuery] = useState('')
   const [showPath, setShowPath] = useState(false)
   const [path, setPath] = useState('')
   const [pathBusy, setPathBusy] = useState(false)
+  const [relinkAsset, setRelinkAsset] = useState<MediaAsset | null>(null)
+  const [relinkPath, setRelinkPath] = useState('')
+  const [relinkBusy, setRelinkBusy] = useState(false)
+  const [relinkError, setRelinkError] = useState('')
   const [analysisOpen, setAnalysisOpen] = useState<string | null>(null)
   const [analysis, setAnalysis] = useState<Record<string, AssetAnalysis | 'loading' | { error: string }>>({})
   const fileRef = useRef<HTMLInputElement | null>(null)
@@ -157,11 +277,40 @@ function MediaTab(props: LeftPanelProps) {
     }
   }
 
+  const openRelink = (asset: MediaAsset) => {
+    setRelinkAsset(asset)
+    setRelinkPath('')
+    setRelinkError('')
+  }
+
+  const submitRelink = async () => {
+    if (!relinkAsset || !relinkPath.trim() || relinkBusy) return
+    setRelinkBusy(true)
+    setRelinkError('')
+    try {
+      const updated = await onRelinkAsset(relinkAsset.id, relinkPath.trim())
+      if (updated) {
+        setRelinkAsset(null)
+        setRelinkPath('')
+      }
+    } catch (e: any) {
+      setRelinkError(e.message || 'Relink failed')
+    } finally {
+      setRelinkBusy(false)
+    }
+  }
+
   return (
     <div className="nle-panel">
       <div className="nle-panel-actions">
-        <button type="button" className="nle-primary-btn" onClick={() => fileRef.current?.click()} disabled={uploading}>
-          {uploading ? 'Importing…' : '↑ Import Media'}
+        <button
+          type="button"
+          className="nle-primary-btn"
+          onClick={() => fileRef.current?.click()}
+          disabled={uploading}
+          title="Upload a video file from this computer (stores a copy inside this project)"
+        >
+          {uploading ? 'Uploading…' : '↑ Upload Video'}
         </button>
         <input
           ref={fileRef}
@@ -174,23 +323,35 @@ function MediaTab(props: LeftPanelProps) {
             e.target.value = ''
           }}
         />
-        <button type="button" className="nle-ghost-btn" onClick={() => setShowPath((v) => !v)}>Add by path</button>
+        <button
+          type="button"
+          className="nle-ghost-btn"
+          onClick={() => setShowPath((v) => !v)}
+          title="Reference an existing video wherever it lives on this computer — no copy is made"
+        >
+          Link Local File
+        </button>
       </div>
       {showPath && (
-        <div className="nle-path-row">
-          <input
-            placeholder="C:\path\to\clip.mp4"
-            value={path}
-            onChange={(e) => setPath(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') submitPath()
-            }}
-          />
-          <button type="button" className="nle-small-btn" onClick={submitPath} disabled={pathBusy || !path.trim()}>
-            {pathBusy ? '…' : 'Add'}
-          </button>
+        <div className="nle-path-box">
+          <div className="nle-path-row">
+            <input
+              placeholder="C:\Videos\ride.mp4 or D:\Footage\clip.mov"
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') submitPath()
+              }}
+              aria-label="Path to existing local video"
+            />
+            <button type="button" className="nle-small-btn" onClick={submitPath} disabled={pathBusy || !path.trim()}>
+              {pathBusy ? '…' : 'Link'}
+            </button>
+          </div>
+          <p className="nle-link-hint">Links the original in place — no copy is made and the source file is never changed.</p>
         </div>
       )}
+      <p className="nle-drop-hint">…or drag &amp; drop video files anywhere in this panel to upload them.</p>
       <div className="nle-search">
         <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><circle cx="8.6" cy="8.6" r="5" /><path d="M12.4 12.4 16.5 16.5" strokeLinecap="round" /></svg>
         <input
@@ -203,7 +364,7 @@ function MediaTab(props: LeftPanelProps) {
       {filtered.length === 0 ? (
         <p className="nle-hint">
           {assets.length === 0
-            ? 'No footage yet. Import video clips to start editing — they will also appear on the V1 track.'
+            ? 'No footage yet. Link a local video (no copy) or upload one, then add it to the timeline.'
             : 'No clips match your search.'}
         </p>
       ) : (
@@ -213,36 +374,50 @@ function MediaTab(props: LeftPanelProps) {
             const an = analysis[a.id]
             const open = analysisOpen === a.id
             return (
-              <div key={a.id} className="nle-media-card-wrap">
+              <div key={a.id} className={`nle-media-card-wrap${a.missing ? ' missing' : ''}`}>
                 <div
-                  className="nle-media-card"
-                  draggable
+                  className={`nle-media-card${a.missing ? ' missing' : ''}`}
+                  draggable={!a.missing}
                   onDragStart={(e) => {
+                    if (a.missing) {
+                      e.preventDefault()
+                      return
+                    }
                     e.dataTransfer.setData('application/x-asset', a.id)
                     e.dataTransfer.effectAllowed = 'copy'
                   }}
-                  title={`${a.filename}${dur ? ` · ${dur.toFixed(1)}s` : ''} — drag to the timeline`}
+                  title={`${a.filename}${dur ? ` · ${dur.toFixed(1)}s` : ''}${a.linked ? ' · linked original' : ' · project copy'}\n${a.managed_path}${a.missing ? '\nMISSING - relink this media' : '\nDrag to the timeline'}`}
                 >
-                  <div className="nle-media-thumb">
-                    <img src={api.mediaThumbUrl(projectId, a.id, Math.min(1, Math.max(0.2, dur / 3)))} alt="" draggable={false} loading="lazy" />
-                    {dur > 0 && <span className="nle-media-dur">{fmtTime(dur)}</span>}
-                    <button
-                      type="button"
-                      className="nle-media-add"
-                      title="Add to timeline at playhead"
-                      aria-label={`Add ${a.filename} at playhead`}
-                      onClick={() => onAddAssetAtPlayhead(a)}
-                    >
-                      +
-                    </button>
+                  <div className={`nle-media-thumb${a.missing ? ' missing' : ''}`}>
+                    {a.missing ? (
+                      <span className="nle-missing-label">Original missing</span>
+                    ) : (
+                      <>
+                        <img src={`${api.mediaThumbUrl(projectId, a.id, Math.min(1, Math.max(0.2, dur / 3)))}&v=${encodeURIComponent(a.managed_path)}`} alt="" draggable={false} loading="lazy" />
+                        {dur > 0 && <span className="nle-media-dur">{fmtTime(dur)}</span>}
+                        <span className={`nle-src-badge ${a.linked ? 'linked' : 'copy'}`} title={a.linked ? 'Linked original (referenced in place)' : 'Uploaded copy in this project'}>
+                          {a.linked ? 'LINKED' : 'UPLOAD'}
+                        </span>
+                        <button
+                          type="button"
+                          className="nle-media-add"
+                          title="Add to timeline at playhead"
+                          aria-label={`Add ${a.filename} at playhead`}
+                          onClick={() => onAddAssetAtPlayhead(a)}
+                        >
+                          +
+                        </button>
+                      </>
+                    )}
                   </div>
                   <div className="nle-media-meta">
-                    <span className="nle-media-name">{a.filename}</span>
+                    <span className="nle-media-name" title={a.managed_path}>{a.filename}</span>
                     <span className="nle-media-btns">
                       <button
                         type="button"
                         className={`nle-mini-btn ${open ? 'on' : ''}`}
                         title="Footage analysis (vision + scenes)"
+                        disabled={a.missing}
                         onClick={() => toggleAnalysis(a.id)}
                       >
                         ✦
@@ -250,7 +425,7 @@ function MediaTab(props: LeftPanelProps) {
                       <button
                         type="button"
                         className="nle-mini-btn"
-                        title="Remove clip from project"
+                        title={a.linked ? 'Remove from project (original file is not deleted)' : 'Remove clip and delete the uploaded copy'}
                         onClick={() => onDeleteAsset(a)}
                       >
                         🗑
@@ -258,6 +433,15 @@ function MediaTab(props: LeftPanelProps) {
                     </span>
                   </div>
                 </div>
+                {a.missing && (
+                  <div className="nle-media-missing">
+                    <span className="nle-missing-title">Registered location</span>
+                    <code title={a.managed_path}>{a.managed_path}</code>
+                    <button type="button" className="nle-small-btn" onClick={() => openRelink(a)}>
+                      Relink Media
+                    </button>
+                  </div>
+                )}
                 {open && (
                   <div className="nle-analysis">
                     {an === 'loading' || !an ? (
@@ -289,6 +473,46 @@ function MediaTab(props: LeftPanelProps) {
             )
           })}
         </div>
+      )}
+      {relinkAsset && (
+        <ConfirmDialog
+          title={`Relink '${relinkAsset.filename}'`}
+          message={
+            <>
+              <p>The original was registered at:</p>
+              <code className="nle-relink-old">{relinkAsset.managed_path}</code>
+              <p>
+                Enter its new location. The asset ID, timeline clips and settings stay the same; AI-VID only
+                updates the reference after validating the file.
+              </p>
+            </>
+          }
+          confirmLabel="Relink"
+          busy={relinkBusy}
+          error={relinkError}
+          onConfirm={() => void submitRelink()}
+          onCancel={() => {
+            if (relinkBusy) return
+            setRelinkAsset(null)
+            setRelinkPath('')
+            setRelinkError('')
+          }}
+        >
+          <input
+            className="nle-relink-input"
+            placeholder="D:\Footage\ride.mp4"
+            value={relinkPath}
+            onChange={(e) => setRelinkPath(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                void submitRelink()
+              }
+            }}
+            aria-label="New path to the original video"
+            autoFocus
+          />
+        </ConfirmDialog>
       )}
     </div>
   )
@@ -369,6 +593,7 @@ function AudioTab(props: LeftPanelProps) {
           }}
         />
       </div>
+      <p className="nle-drop-hint">…or drag &amp; drop audio files anywhere in this panel to upload them.</p>
       {musicFiles.length === 0 ? (
         <p className="nle-hint">No music uploaded yet. Add a licensed or commercial track, then drag it to the Music track or click “Add”.</p>
       ) : (

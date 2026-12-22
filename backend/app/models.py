@@ -37,10 +37,12 @@ class MediaAsset(Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
     original_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     managed_path: Mapped[str] = mapped_column(Text, nullable=False)
+    storage_mode: Mapped[str] = mapped_column(Text, nullable=False, default="copy")
     kind: Mapped[str] = mapped_column(Text, nullable=False, default="footage")
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     probe_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     has_audio: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    missing_since: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso)
 
 

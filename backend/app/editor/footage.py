@@ -153,7 +153,7 @@ def ensure_analysis(project, asset, provider=None, force: bool = False) -> dict:
     if not src.is_file():
         raise FileNotFoundError(f"media file missing: {src}")
     st = src.stat()
-    meta = {"size_bytes": st.st_size, "mtime": int(st.st_mtime)}
+    meta = {"path": str(src.resolve()), "size_bytes": st.st_size, "mtime": int(st.st_mtime)}
     path = analysis_file(project.id, asset.id)
     if not force and path.is_file():
         try:

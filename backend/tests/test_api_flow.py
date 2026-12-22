@@ -3,7 +3,7 @@ import json
 import struct
 import wave
 
-from tests.conftest import poll_job
+from tests.conftest import poll_job, upload_fixture
 
 
 def _tiny_wav_bytes(seconds: float = 2.0) -> bytes:
@@ -74,7 +74,7 @@ def test_end_to_end_fast_reel(client, fixture_clip):
     assert r.status_code == 201, r.text
     project = r.json()
 
-    r = client.post(f"/api/projects/{project['id']}/media", json={"source_path": str(fixture_clip)})
+    r = upload_fixture(client, project['id'], fixture_clip)
     assert r.status_code == 201, r.text
     asset = r.json()
     assert asset["has_audio"] is True
@@ -117,7 +117,7 @@ def test_music_upload_and_licensed_e2e(client, fixture_clip):
     r = client.post("/api/projects", json={"name": "Music Upload", "duration_s": 10})
     assert r.status_code == 201, r.text
     project = r.json()
-    r = client.post(f"/api/projects/{project['id']}/media", json={"source_path": str(fixture_clip)})
+    r = upload_fixture(client, project['id'], fixture_clip)
     assert r.status_code == 201
 
     wav = _tiny_wav_bytes()

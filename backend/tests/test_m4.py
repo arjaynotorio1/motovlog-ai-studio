@@ -3,7 +3,7 @@ import uuid
 
 from app.models import ChatMessage, Project
 from app.providers import secrets
-from tests.conftest import poll_job
+from tests.conftest import poll_job, upload_fixture
 
 
 def _enable_chat_provider(client, base_url: str, monkeypatch):
@@ -18,7 +18,7 @@ def _enable_chat_provider(client, base_url: str, monkeypatch):
 def _setup_project(client, fixture_clip) -> str:
     r = client.post("/api/projects", json={"name": f"Chat {uuid.uuid4().hex[:6]}", "duration_s": 10})
     project = r.json()
-    r = client.post(f"/api/projects/{project['id']}/media", json={"source_path": str(fixture_clip)})
+    r = upload_fixture(client, project['id'], fixture_clip)
     assert r.status_code == 201
     return project["id"]
 

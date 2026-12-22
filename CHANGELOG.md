@@ -1,6 +1,27 @@
 # Changelog
 
 
+## 2026-12-23 - Direct original media references (no copies), relink + missing media, aspect final names
+
+**Storage architecture**
+- `POST /api/projects/{id}/media` ("Link Local File" / Add by Path) now registers the existing original video in place: validates the absolute path + extension, probes it directly with ffprobe (`backend/app/media_probe.py`), stores the absolute path/metadata in SQLite and returns `storage_mode="linked"`, `linked=true`. It never copies, moves, renames or modifies the original and creates no project `INPUT/` folder. Multiple projects can link the same original.
+- New projects only keep project data/output folders (`PROJECT.json`, `ANALYSIS`, `EDIT`, `REPORTS`, `FINAL`, plus `events.jsonl`); template `INPUT`, `AUDIO`, `REFERENCES`, `BRIEF`, `COLOR`, `PREVIEW`, `QC`, `REVISIONS`, `status` folders are pruned and optional ones are created only when used. Existing projects are untouched.
+- Browser upload (`/media/upload`) remains an optional alternative: it stores an uploaded copy in project `INPUT/` with `storage_mode="copy"`.
+- New `MediaAsset.storage_mode` (`linked` / `copy`, default `copy` for existing rows) and `missing_since`, migration `9c4e2f1a7b10`. Asset output adds `storage_mode`, `linked`, `missing`, `original_path`.
+- Thumbnails, waveforms and preview proxies are cached by source-location hash + size/mtime stamp + processing settings, so projects sharing the same original reuse derivatives. Analysis cache meta now includes the source path.
+- All media endpoints resolve the registered original path directly (no `INPUT/` containment requirement): thumb, waveform, stream, analysis, contact sheet, proxy. FFmpeg timeline rendering and the fast path resolve originals from the DB/cache; timeline renderer never reads the preview proxy.
+- `FINAL/` now keeps aspect-specific outputs side by side: `FINAL/Vertical_9x16.mp4` and `FINAL/Landscape_16x9.mp4` (rendering one no longer overwrites the other).
+
+**Missing media + relink**
+- `GET /media` marks missing originals (`missing: true`, sets `missing_since`), keeps showing the registered location, and the Media panel shows an "Original missing" card with the registered path and a **Relink Media** action.
+- New `POST /api/projects/{id}/media/{asset_id}/relink` body `{source_path}` validates the new file (exists, absolute, allowed video, real ffprobe video, duration/resolution match -> `409 relink_mismatch`; `400 source_missing/source_not_absolute`; `415 invalid_media/unsupported_type`; `409 job_active`), updates the path/metadata while keeping the asset id and timeline references, warms the proxy and clears missing state. Preview blocks playback and shows "Original media is missing" until relinked.
+- Removing a linked asset only deletes the DB row/timeline clips (`original_kept=true`) and never touches the original; uploaded copies still delete their project copy. Deleting a project folder (`delete_files=true`) returns `409 linked_media_protected` if any linked original lives inside that folder.
+- UI distinguishes **Upload Video** vs **Link Local File**, shows `LINKED` / `UPLOAD` badges, paths in tooltips, linked-safe delete dialogs, and a relink path modal.
+- Fast Reel (`fast_reel` job) remains the legacy browser-upload path (requires project-local copies; linked-only projects get `409 linked_media_only` explaining to use timeline Render). AI Director context marks linked/copy/missing media; no filesystem paths are accepted from the model.
+
+**Verified**
+- Full regression: `pytest backend/tests -q` -> **92 passed** (1 Starlette deprecation warning, 281.7s). Frontend `npm run build` clean.
+
 ## 2026-12-22 - AI Director v2: tool-using agent (logs, QC, renders, full action set)
 
 **Fixed**

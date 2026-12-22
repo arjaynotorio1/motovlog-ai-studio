@@ -72,7 +72,7 @@ AUTO actions (executed immediately):
 - {"type":"undo_timeline","aspect":"<optional 9:16|16:9>"} / {"type":"redo_timeline","aspect":"<optional>"}
 - {"type":"copy_aspect","from":"9:16","to":"16:9"} (or reverse)
 - {"type":"render_timeline","aspect":"<optional>","platform":"<optional>"} -> queues a deterministic timeline render of that version.
-- {"type":"create_fast_job","options":{"duration_s":<5-90>,"pace":"<slow|medium|fast>","music_mode":"<none|licensed|commercial>","music_file":<filename in AUDIO/music or null>,"preset":<"pure"|"balanced"|null>}} -> automatic reel from INPUT/.
+- {"type":"create_fast_job","options":{"duration_s":<5-90>,"pace":"<slow|medium|fast>","music_mode":"<none|licensed|commercial>","music_file":<filename in AUDIO/music or null>,"preset":<"pure"|"balanced"|null>}} -> automatic reel from project INPUT/ browser-uploaded copies. Only use this when the project context says uploaded copies exist; for linked originals use edit_timeline + render_timeline instead.
 - {"type":"qc_check","target":"latest_final"} -> runs QC on the latest final render.
 - {"type":"cancel_job","job_id":"<id>"} / {"type":"retry_job","job_id":"<id>"}
 - {"type":"refresh_analysis","asset_id":"<optional>"}
@@ -111,14 +111,21 @@ def _project_context(db: Session, project: Project, provider=None) -> str:
     if assets:
         from ..editor import footage
 
-        lines.append("Footage in INPUT/:")
+        lines.append("Registered footage (referenced by asset_id; linked originals stay at their own path):")
         for a in assets:
             probe = json.loads(a.probe_json) if a.probe_json else {}
+            mode = getattr(a, "storage_mode", "copy") or "copy"
+            missing = not Path(a.managed_path).is_file()
+            suffix = " [LINKED original]" if mode == "linked" else " [uploaded copy]"
+            if missing:
+                suffix += f" [MISSING - registered at {a.managed_path}]"
             lines.append(
                 f"- asset_id={a.id} {Path(a.managed_path).name}: {probe.get('duration', '?')}s, "
                 f"{probe.get('width')}x{probe.get('height')}, "
-                f"audio={'yes' if a.has_audio else 'NO'}"
+                f"audio={'yes' if a.has_audio else 'NO'}, codec={probe.get('vcodec') or '?'}{suffix}"
             )
+            if missing:
+                continue
             try:
                 info = footage.ensure_analysis(project, a, provider=provider)
                 scenes = [round(s, 1) for s in info.get("scenes") or []]
@@ -139,7 +146,7 @@ def _project_context(db: Session, project: Project, provider=None) -> str:
             except Exception as exc:  # analysis is best-effort context
                 lines.append(f"    analysis: unavailable ({type(exc).__name__})")
     else:
-        lines.append("INPUT/ is empty (no footage imported yet).")
+        lines.append("No footage registered yet (link an existing original file or upload a clip).")
     music_dir = Path(project.root_path) / "AUDIO" / "music"
     if music_dir.is_dir():
         tracks = sorted(p.name for p in music_dir.iterdir() if p.is_file())

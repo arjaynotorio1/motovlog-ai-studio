@@ -250,22 +250,28 @@ def test_timeline_render_e2e_both_aspects(client, fixture_clip):
 
     arts = client.get(f"/api/projects/{pid}/artifacts").json()["artifacts"]
     final = next(a for a in arts if a["type"] == "final_video")
-    assert final["path"].replace("\\", "/").endswith("FINAL/instagram_reels/timeline.mp4")
+    final_path = final["path"].replace("\\", "/")
+    assert final_path.endswith("FINAL/Vertical_9x16.mp4"), final_path
     assert any(a["type"] == "master_mix" for a in arts)
     info = renderer.ffprobe_info(__import__("pathlib").Path(final["path"]))
     assert abs(info["duration_s"] - 4.5) < 0.45, info
     assert (info["width"], info["height"]) == (1080, 1920)
 
-    # copy plan to 16:9 and render -> 1920x1080
+    # copy plan to 16:9 and render -> 1920x1080 (must not overwrite the 9:16 final)
     r = client.post(f"/api/projects/{pid}/edit-plan/copy", json={"from": "9:16", "to": "16:9"})
     assert r.status_code == 200, r.text
     r = client.post(f"/api/projects/{pid}/jobs", json={"job_type": "timeline", "options": {}})
     assert r.status_code == 202, r.text
     job2 = poll_job(client, r.json()["id"], timeout_s=420)
     assert job2["status"] == "succeeded", json.dumps(job2)[:3000]
-    info2 = renderer.ffprobe_info(__import__("pathlib").Path(final["path"]))
+    arts2 = client.get(f"/api/projects/{pid}/artifacts").json()["artifacts"]
+    finals2 = [a for a in arts2 if a["type"] == "final_video"]
+    latest = max(finals2, key=lambda a: a["created_at"])
+    assert latest["path"].replace("\\", "/").endswith("FINAL/Landscape_16x9.mp4")
+    info2 = renderer.ffprobe_info(__import__("pathlib").Path(latest["path"]))
     assert (info2["width"], info2["height"]) == (1920, 1080), info2
     assert abs(info2["duration_s"] - 4.5) < 0.45, info2
+    assert __import__("pathlib").Path(final["path"]).is_file(), "9:16 final must remain alongside 16:9"
     assert rev == 2
 
 

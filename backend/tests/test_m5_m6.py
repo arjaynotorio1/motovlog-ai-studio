@@ -8,7 +8,7 @@ import pytest
 from app import config
 from app.jobs import scheduler
 from app.providers import secrets
-from tests.conftest import poll_job
+from tests.conftest import poll_job, upload_fixture
 
 
 @pytest.fixture(scope="module")
@@ -51,7 +51,7 @@ def fake_n8n():
 def _approved_final(client, fixture_clip) -> tuple[str, str]:
     r = client.post("/api/projects", json={"name": f"Pub {fixture_clip.name}", "duration_s": 10})
     project = r.json()
-    client.post(f"/api/projects/{project['id']}/media", json={"source_path": str(fixture_clip)})
+    upload_fixture(client, project['id'], fixture_clip)
     r = client.post(
         f"/api/projects/{project['id']}/jobs",
         json={"job_type": "fast_reel", "options": {"duration_s": 6, "pace": "fast", "music_mode": "none"}},
@@ -73,7 +73,7 @@ def test_publish_requires_approval(client, fixture_clip, fake_n8n, monkeypatch):
     monkeypatch.setattr(config.settings, "n8n_webhook_secret", "s3cret")
     r = client.post("/api/projects", json={"name": f"NoApprove {fixture_clip.name}"})
     project = r.json()
-    client.post(f"/api/projects/{project['id']}/media", json={"source_path": str(fixture_clip)})
+    upload_fixture(client, project['id'], fixture_clip)
     r = client.post(
         f"/api/projects/{project['id']}/jobs",
         json={"job_type": "fast_reel", "options": {"duration_s": 6, "pace": "fast", "music_mode": "none"}},

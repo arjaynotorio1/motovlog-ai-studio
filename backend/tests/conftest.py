@@ -22,6 +22,14 @@ from app.db import engine  # noqa: E402
 Base.metadata.create_all(engine)
 
 
+def upload_fixture(client, project_id: str, fixture_clip: Path, name: str | None = None):
+    """Browser-upload path: stores a project-local copy (optional alternative)."""
+    return client.post(
+        f"/api/projects/{project_id}/media/upload",
+        files={"file": (name or fixture_clip.name, fixture_clip.read_bytes(), "video/mp4")},
+    )
+
+
 @pytest.fixture(scope="session")
 def fixture_clip() -> Path:
     path = _TMP_ROOT / "fixture-clip.mp4"

@@ -1341,12 +1341,18 @@ def execute_proposed(db: Session, project: Project, action: dict) -> dict:
                 raise RuntimeError("media asset not found in this project")
             out = routes_media.delete_media(project_id, asset.id, db)
             revisions = _strip_asset_from_plans(db, project, asset.id)
+            kept = bool(out.get("original_kept"))
             return {
                 "ok": True,
-                "summary": f"Deleted clip '{out['filename']}' and removed its timeline clips",
+                "summary": (
+                    f"Removed linked clip '{out['filename']}' from the project (original file kept) and removed its timeline clips"
+                    if kept
+                    else f"Deleted uploaded clip '{out['filename']}' and removed its timeline clips"
+                ),
                 "result": {
                     "deleted_id": out["deleted_id"],
                     "filename": out["filename"],
+                    "original_kept": kept,
                     "timeline_revisions": revisions,
                 },
             }

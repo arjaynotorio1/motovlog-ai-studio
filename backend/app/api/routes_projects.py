@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from ..adapters import suite_tools
 from ..config import LOGS_DIR, settings
 from ..db import get_db
-from ..models import Job, Project
+from ..models import Job, MediaAsset, Project
 from ..schemas import ProjectCreate, ProjectOut
 from .helpers import error, is_inside, slugify, unique_slug
 
@@ -30,6 +30,30 @@ def list_projects(db: Session = Depends(get_db)):
     return {"projects": [ProjectOut.model_validate(p.__dict__).model_dump() for p in rows]}
 
 
+def _prune_new_project_template(root: Path) -> None:
+    """Keep only project data/output folders for a new project.
+
+    INPUT/ is created on demand for browser uploads; linked originals never
+    need a folder here. Existing projects are never touched by this.
+    """
+    optional = ("INPUT", "REFERENCES", "BRIEF", "AUDIO", "COLOR", "PREVIEW", "QC", "REVISIONS", "status")
+    for name in optional:
+        d = root / name
+        if d.is_dir():
+            shutil.rmtree(d, ignore_errors=True)
+    for name in ("ANALYSIS", "EDIT", "REPORTS", "FINAL"):
+        readme = root / name / "README.md"
+        try:
+            if readme.is_file():
+                readme.unlink()
+        except OSError:
+            pass
+
+
+def _inside_or_same(path: Path, root: Path) -> bool:
+    return path == root or is_inside(path, root)
+
+
 @router.post("", status_code=201)
 def create_project(body: ProjectCreate, db: Session = Depends(get_db)):
     settings.projects_root.mkdir(parents=True, exist_ok=True)
@@ -41,6 +65,7 @@ def create_project(body: ProjectCreate, db: Session = Depends(get_db)):
     if not result.ok:
         detail = result.output.strip()[-2000:]
         raise error(500, "project_init_failed", f"project_init.py exited {result.returncode}\n{detail}")
+    _prune_new_project_template(root)
 
     suite_project_id = None
     try:
@@ -106,6 +131,26 @@ def delete_project(
             raise error(
                 409, "unsafe_path",
                 "refusing to delete files: project folder is not strictly inside the configured projects root",
+            )
+        linked = db.scalars(
+            select(MediaAsset).where(
+                MediaAsset.project_id == project.id,
+                MediaAsset.storage_mode == "linked",
+            )
+        ).all()
+        protected_inside = []
+        for a in linked:
+            try:
+                p = Path(a.managed_path).resolve()
+            except OSError:
+                p = Path(a.managed_path)
+            if _inside_or_same(p, root):
+                protected_inside.append(a.managed_path)
+        if protected_inside:
+            raise error(
+                409, "linked_media_protected",
+                "refusing to delete the project folder because linked original media lives inside it: "
+                + ", ".join(protected_inside[:3]),
             )
         if root.exists():
             last_exc: OSError | None = None

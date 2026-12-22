@@ -50,6 +50,7 @@ def asset_info(db: Session, project) -> dict[str, dict]:
             "duration_s": _probe_duration(a),
             "has_audio": bool(a.has_audio),
             "name": Path(a.managed_path).name,
+            "missing": not Path(a.managed_path).is_file(),
         }
     return out
 
@@ -93,6 +94,11 @@ def validate_references(doc: PlanDoc, ai: dict[str, dict], mi: dict[str, float])
                 info = ai.get(c.asset_id)
                 if info is None:
                     raise PlanError(f"clip '{c.id}' references unknown asset_id '{c.asset_id}'")
+                if info.get("missing"):
+                    raise PlanError(
+                        f"source media is missing for asset '{info.get('name') or c.asset_id}' "
+                        f"({c.asset_id}) - use Relink Media before editing or rendering"
+                    )
                 total = float(info.get("duration_s") or 0.0)
                 if total > 0 and c.in_s + c.duration_s > total + 0.2:
                     raise PlanError(

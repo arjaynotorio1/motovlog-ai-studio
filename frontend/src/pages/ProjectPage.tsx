@@ -501,7 +501,7 @@ export default function ProjectPage() {
         setAssets((prev) => [...prev, asset])
         const d = docRef.current
         addAssetClip(asset, null, d ? timelineDuration(d) : 0)
-        setNotice(`Imported '${asset.filename}' and added it to the end of the timeline.`)
+        setNotice(`Uploaded '${asset.filename}' into this project and added it to the end of the timeline.`)
       } catch (e: any) {
         setError(e.message || 'Upload failed')
       } finally {
@@ -520,13 +520,25 @@ export default function ProjectPage() {
         setAssets((prev) => [...prev, asset])
         const d = docRef.current
         addAssetClip(asset, null, d ? timelineDuration(d) : 0)
+        setNotice(`Linked '${asset.filename}' in place — the original stays at ${asset.managed_path}`)
         return true
       } catch (e: any) {
-        setError(e.message || 'Import failed')
+        setError(e.message || 'Link failed')
         return false
       }
     },
     [id, addAssetClip],
+  )
+
+  const handleRelinkAsset = useCallback(
+    async (assetId: string, path: string) => {
+      if (!id) return null
+      const updated = await api.relinkMedia(id, assetId, path)
+      setAssets((prev) => prev.map((a) => (a.id === updated.id ? updated : a)))
+      setNotice(`Relinked '${updated.filename}' to ${updated.managed_path}`)
+      return updated
+    },
+    [id],
   )
 
   const handleUploadMusic = useCallback(
@@ -1168,6 +1180,7 @@ export default function ProjectPage() {
             uploading={uploading}
             onUploadFootage={handleUploadFootage}
             onImportPath={handleImportPath}
+            onRelinkAsset={handleRelinkAsset}
             onDeleteAsset={(a) => {
               setAssetDeleteError('')
               setAssetToDelete(a)
@@ -1194,6 +1207,7 @@ export default function ProjectPage() {
           <main className="nle-center">
             <PreviewStage
               projectId={id!}
+              assets={assets}
               doc={currentDoc}
               time={time}
               playing={playing}
@@ -1244,13 +1258,28 @@ export default function ProjectPage() {
 
       {assetToDelete && (
         <ConfirmDialog
-          title={`Remove '${assetToDelete.filename}'?`}
-          message={
-            <p>
-              The file will be deleted from this project and any timeline clips that use it will be removed (undoable).
-            </p>
+          title={
+            assetToDelete.storage_mode === 'linked'
+              ? `Remove '${assetToDelete.filename}' from this project?`
+              : `Delete uploaded '${assetToDelete.filename}'?`
           }
-          confirmLabel="Remove clip"
+          message={
+            assetToDelete.storage_mode === 'linked' ? (
+              <>
+                <p>
+                  This removes the linked clip and any timeline clips that use it (undoable). The original
+                  file is <strong>not deleted or modified</strong>:
+                </p>
+                <code className="nle-relink-old">{assetToDelete.managed_path}</code>
+              </>
+            ) : (
+              <p>
+                The uploaded copy stored inside this project will be deleted, and any timeline clips that
+                use it will be removed (undoable).
+              </p>
+            )
+          }
+          confirmLabel={assetToDelete.storage_mode === 'linked' ? 'Remove from project' : 'Delete copy'}
           busy={assetDeleting}
           error={assetDeleteError}
           onConfirm={confirmDeleteAsset}
