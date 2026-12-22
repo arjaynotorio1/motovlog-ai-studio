@@ -75,12 +75,34 @@ def fake_provider():
                     self._send(400, {"error": {"message": "model not found"}})
                     return
                 if model == "chat-model":
+                    msgs = body.get("messages") or []
+                    user_msgs = [(i, str(m.get("content") or "")) for i, m in enumerate(msgs) if m.get("role") == "user"]
+                    dir_idx = None
                     user_text = ""
-                    for m in reversed(body.get("messages") or []):
-                        if m.get("role") == "user":
-                            user_text = str(m.get("content") or "")
+                    for i, content in reversed(user_msgs):
+                        if "STEPS:" in content or "PLAN:" in content or "BAD:" in content or "REPAIR:" in content:
+                            dir_idx = i
+                            user_text = content
                             break
-                    if "PLAN:" in user_text:
+                    if dir_idx is None and user_msgs:
+                        user_text = user_msgs[-1][1]
+                    if "REPAIR:" in user_text:
+                        rest = user_text.split("REPAIR:", 1)[1]
+                        bad, _, good = rest.partition("|||")
+                        corrective = any(
+                            m.get("role") == "user" and "not valid JSON" in str(m.get("content") or "")
+                            for m in msgs[(dir_idx or 0) + 1:]
+                        )
+                        reply = good.strip() if (corrective and good.strip()) else bad.strip()
+                    elif "STEPS:" in user_text:
+                        steps = [s.strip() for s in user_text.split("STEPS:", 1)[1].split("|||") if s.strip()]
+                        tool_results = sum(
+                            1
+                            for m in msgs[(dir_idx or 0) + 1:]
+                            if m.get("role") == "user" and str(m.get("content") or "").startswith("TOOL RESULT")
+                        )
+                        reply = steps[min(tool_results, len(steps) - 1)] if steps else "{}"
+                    elif "PLAN:" in user_text:
                         reply = user_text.split("PLAN:", 1)[1].split("|||", 1)[0].strip()
                     elif "BAD:" in user_text:
                         reply = user_text.split("BAD:", 1)[1].split("|||", 1)[0].strip()

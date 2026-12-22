@@ -48,6 +48,7 @@ def complete(
     timeout: float = 60.0,
     max_tokens: int = 1200,
     images: list[bytes] | None = None,
+    json_mode: bool = False,
 ) -> ProviderTestResult:
     import base64
 
@@ -96,6 +97,8 @@ def complete(
             "messages": [{"role": "system", "content": system_prompt}, *hist],
             "max_tokens": max_tokens,
         }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
     else:
         return ProviderTestResult(
             ok=False, protocol=protocol, base_url=base_url, model=model,
@@ -104,6 +107,15 @@ def complete(
 
     try:
         response = httpx.post(url, headers=headers, json=payload, timeout=timeout)
+        if (
+            json_mode
+            and protocol == PROTOCOL_OPENAI_CHAT
+            and response.status_code == 400
+            and "response_format" in (response.text or "")
+            and payload.get("response_format") is not None
+        ):
+            payload.pop("response_format", None)
+            response = httpx.post(url, headers=headers, json=payload, timeout=timeout)
     except httpx.ConnectError as exc:
         return ProviderTestResult(
             ok=False, protocol=protocol, base_url=base_url, model=model,
@@ -235,7 +247,20 @@ def _extract_reply(protocol: str, body: str) -> str:
         return body
     choices = data.get("choices") or []
     if choices:
-        return str(((choices[0].get("message") or {}).get("content")) or "")
+        content = (choices[0].get("message") or {}).get("content")
+        if isinstance(content, list):
+            parts: list[str] = []
+            for block in content:
+                if isinstance(block, dict):
+                    txt = block.get("text")
+                    if txt is None:
+                        txt = block.get("content")
+                    if txt:
+                        parts.append(str(txt))
+                elif isinstance(block, str):
+                    parts.append(block)
+            return "".join(parts)
+        return str(content or "")
     return body
 
 

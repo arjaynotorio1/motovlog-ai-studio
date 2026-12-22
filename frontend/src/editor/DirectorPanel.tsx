@@ -1,11 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import type { ChatAction, ChatMessage, Provider } from '../api'
 
 const STORAGE_KEY = 'studio.agent.provider'
 
-const SUGGESTION_ICONS = ['✂', '✦', '♫', 'T', '⇄', '◐']
+const SUGGESTION_ICONS = ['✂', '▤', '✓', '◎', '♫', '✦']
+
+const PLAN_ACTION_TYPES = new Set([
+  'edit_timeline', 'undo_timeline', 'redo_timeline', 'copy_aspect', 'delete_media', 'refresh_analysis',
+])
+const JOB_ACTION_TYPES = new Set(['render_timeline', 'create_fast_job', 'qc_check', 'retry_job'])
 
 type LocalMessage = ChatMessage & { failed?: boolean }
 
@@ -17,15 +22,84 @@ function fmtClockTime(iso: string): string {
   }
 }
 
+function shortId(id: unknown): string {
+  return typeof id === 'string' ? `${id.slice(0, 8)}…` : ''
+}
+
 function describeAction(a: ChatAction): string {
-  if (a.type === 'create_fast_job' && a.options) {
-    const o = a.options as Record<string, unknown>
-    const bits = [`${o.duration_s}s`, `pace ${o.pace}`, `music: ${o.music_mode}`]
-    if (o.music_file) bits.push(String(o.music_file))
-    return `Cut a fast reel (${bits.join(', ')})`
+  switch (a.type) {
+    case 'create_fast_job': {
+      const o = (a.options || {}) as Record<string, unknown>
+      const bits = [`${o.duration_s}s`, `pace ${o.pace}`, `music: ${o.music_mode}`]
+      if (o.music_file) bits.push(String(o.music_file))
+      return `Cut a fast reel (${bits.join(', ')})`
+    }
+    case 'qc_check':
+      return 'Run QC on the latest final'
+    case 'render_timeline': {
+      const parts: string[] = []
+      if (a.aspect) parts.push(`${a.aspect}`)
+      if (a.platform) parts.push(String(a.platform))
+      return `Render timeline${parts.length ? ` (${parts.join(', ')})` : ''}`
+    }
+    case 'undo_timeline':
+      return 'Undo timeline edit'
+    case 'redo_timeline':
+      return 'Redo timeline edit'
+    case 'copy_aspect':
+      return `Copy ${a.from} timeline to ${a.to}`
+    case 'cancel_job':
+      return `Cancel job ${shortId(a.job_id)}`
+    case 'retry_job':
+      return `Retry job ${shortId(a.job_id)}`
+    case 'refresh_analysis':
+      return 'Refresh footage analysis'
+    case 'generate_caption':
+      return 'Generate caption'
+    case 'approve_artifact':
+      return `Approve ${a.artifact_id ? `artifact ${shortId(a.artifact_id)}` : 'latest final render'}`
+    case 'reject_artifact':
+      return `Reject ${a.artifact_id ? `artifact ${shortId(a.artifact_id)}` : 'latest final render'}`
+    case 'publish': {
+      const platforms = Array.isArray(a.platforms) ? (a.platforms as string[]).join(', ') : 'project platform'
+      return `Publish (dry run) to ${platforms} - nothing is uploaded`
+    }
+    case 'retry_publish':
+      return `Retry publish job ${shortId(a.publish_job_id)}`
+    case 'cancel_publish':
+      return `Cancel publish job ${shortId(a.publish_job_id)}`
+    case 'delete_media':
+      return `Delete media clip ${shortId(a.asset_id)} and remove its timeline clips`
+    case 'delete_project':
+      return a.delete_files ? 'Delete project AND its folder on disk' : 'Delete project (files kept)'
+    default:
+      return a.type
   }
-  if (a.type === 'qc_check') return 'Run QC on the latest final'
-  return a.type
+}
+
+function actionDetail(a: ChatAction): string {
+  const r = (a.result || {}) as Record<string, unknown>
+  if (a.failed) return typeof r.error === 'string' ? r.error : (a.summary || '')
+  if (typeof r.job_id === 'string') {
+    const st = typeof r.status === 'string' ? r.status : ''
+    return `job ${shortId(r.job_id)}${st ? ` · ${st}` : ''}`
+  }
+  if (typeof r.publish_job_id === 'string') {
+    return `publish job ${shortId(r.publish_job_id)} · ${String(r.status || r.mode || '')}`
+  }
+  if (a.type === 'undo_timeline' || a.type === 'redo_timeline' || a.type === 'copy_aspect') {
+    return r.revision != null ? `revision ${r.revision}` : ''
+  }
+  if (a.type === 'approve_artifact' || a.type === 'reject_artifact') {
+    return r.decision ? String(r.decision) : ''
+  }
+  if (a.type === 'delete_media') {
+    return typeof r.filename === 'string' ? `deleted ${r.filename}` : ''
+  }
+  if (a.type === 'delete_project') {
+    return r.files_deleted ? 'folder removed' : 'files kept'
+  }
+  return a.summary || ''
 }
 
 function RobotBadge({ small }: { small?: boolean }) {
@@ -41,6 +115,20 @@ function RobotBadge({ small }: { small?: boolean }) {
   )
 }
 
+function CaptionBox({ result }: { result: Record<string, unknown> }) {
+  const title = typeof result.title === 'string' ? result.title : ''
+  const description = typeof result.description === 'string' ? result.description : ''
+  const hashtags = Array.isArray(result.hashtags) ? (result.hashtags as string[]) : []
+  if (!title && !description) return null
+  return (
+    <div className="nle-caption-box">
+      {title && <strong>{title}</strong>}
+      {description && <span>{description}</span>}
+      {hashtags.length > 0 && <em>{hashtags.join(' ')}</em>}
+    </div>
+  )
+}
+
 export default function DirectorPanel({
   projectId,
   cursor,
@@ -48,6 +136,7 @@ export default function DirectorPanel({
   onPlanChanged,
   onUndo,
   onJobCreated,
+  onProjectDeleted,
 }: {
   projectId: string
   cursor: number
@@ -55,6 +144,7 @@ export default function DirectorPanel({
   onPlanChanged: () => void
   onUndo: () => void
   onJobCreated: () => void
+  onProjectDeleted: () => void
 }) {
   const [providers, setProviders] = useState<Provider[] | null>(null)
   const [selectedId, setSelectedId] = useState<string>(() => {
@@ -70,8 +160,6 @@ export default function DirectorPanel({
   const [error, setError] = useState('')
   const boxRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
-  const inputValueRef = useRef('')
-  inputValueRef.current = input
 
   useEffect(() => {
     let alive = true
@@ -90,6 +178,15 @@ export default function DirectorPanel({
       clearInterval(t)
     }
   }, [])
+
+  const reloadMessages = useCallback(async () => {
+    try {
+      const b = await api.chatHistory(projectId)
+      setMessages(b.messages)
+    } catch {
+      /* project may have been deleted */
+    }
+  }, [projectId])
 
   useEffect(() => {
     let alive = true
@@ -127,6 +224,17 @@ export default function DirectorPanel({
     }
   }
 
+  function notifyForActions(actions: ChatAction[]) {
+    const planChanged = actions.some((a) => a.applied && PLAN_ACTION_TYPES.has(a.type))
+    const jobStarted = actions.some((a) => {
+      if (!a.applied) return false
+      const r = (a.result || {}) as Record<string, unknown>
+      return typeof r.job_id === 'string' || JOB_ACTION_TYPES.has(a.type)
+    })
+    if (planChanged) onPlanChanged()
+    if (jobStarted) onJobCreated()
+  }
+
   async function sendText(raw: string) {
     const text = raw.trim()
     if (!text || sending) return
@@ -147,10 +255,7 @@ export default function DirectorPanel({
     try {
       const reply = await api.chat(projectId, text, selected?.id ?? null)
       setMessages((prev) => [...prev, reply])
-      const changedTimeline = reply.actions.some(
-        (a) => a.type === 'edit_timeline' && (a.applied || a.revision),
-      )
-      if (changedTimeline) onPlanChanged()
+      notifyForActions(reply.actions || [])
     } catch (e: any) {
       setMessages((prev) => prev.map((m) => (m.id === optimistic.id ? { ...m, failed: true } : m)))
       setError(e.message || 'Request failed')
@@ -168,11 +273,20 @@ export default function DirectorPanel({
   async function execute(m: ChatMessage) {
     setError('')
     try {
-      await api.executeChatActions(m.id)
-      setMessages((prev) => prev.map((x) => (x.id === m.id ? { ...x, status: 'executed' } : x)))
-      onJobCreated()
+      const res = await api.executeChatActions(m.id)
+      if (res.project_deleted) {
+        onProjectDeleted()
+        return
+      }
+      await reloadMessages()
+      const planChanged = (res.results || []).some(
+        (r) => r.ok && (PLAN_ACTION_TYPES.has(r.type) || r.type === 'edit_timeline'),
+      )
+      const jobStarted = (res.jobs || []).length > 0 || (res.results || []).some((r) => r.type === 'retry_publish')
+      if (planChanged) onPlanChanged()
+      if (jobStarted) onJobCreated()
     } catch (e: any) {
-      setError(e.message)
+      setError(e.message || 'Action failed')
     }
   }
 
@@ -193,10 +307,11 @@ export default function DirectorPanel({
 
   const suggestions = [
     `Tighten the edit to ${Math.max(5, Math.round(targetDuration || 30))} seconds`,
+    "What's the render status? Show the job log",
+    'Run QC and explain the scores',
+    'Inspect the final render for repeated scenes',
+    'Generate a caption and prepare a dry-run publish',
     'Add a title intro',
-    'Add background music',
-    'Apply a cinematic color grade',
-    'Trim the first clip',
   ]
 
   return (
@@ -214,7 +329,7 @@ export default function DirectorPanel({
         <RobotBadge />
         <div className="nle-director-main">
           <span className="nle-director-name">AI Director</span>
-          <span className="nle-muted nle-tiny">Your motovlog production assistant</span>
+          <span className="nle-muted nle-tiny">Reads logs, QC and renders; edits the timeline</span>
         </div>
         {usable.length > 1 ? (
           <select
@@ -238,7 +353,7 @@ export default function DirectorPanel({
       {providers !== null && usable.length === 0 && (
         <p className="nle-chat-offline">
           No enabled provider with a stored key. <Link to="/settings">Open Settings</Link> to connect one — the Director
-          edits the timeline autonomously once online.
+          can then read logs/QC, edit the timeline and run jobs.
         </p>
       )}
 
@@ -246,31 +361,99 @@ export default function DirectorPanel({
         {messages.length === 0 && (
           <div className="nle-chat-bubble assistant">
             <p>
-              I can edit this timeline for you — trim, arrange, add titles, effects, transitions and music. Changes are
-              applied automatically and can be undone. Final export still needs your approval.
+              Ask me anything about this project or tell me what to do: trim/edit the timeline, render, run QC,
+              check job logs, inspect the final render, approve, or prepare a dry-run publish.
             </p>
           </div>
         )}
         {messages.map((m) => {
-          const action = m.actions[0]
-          const isEdit = action?.type === 'edit_timeline'
-          const appliedOps = action?.operations ?? []
+          const actions = m.actions || []
+          const trails = m.tool_trail || []
           return (
             <div key={m.id} className={`nle-chat-msg ${m.role} ${m.failed ? 'failed' : ''}`}>
               {m.role === 'assistant' && <RobotBadge small />}
               <div className={`nle-chat-bubble ${m.role}`}>
-                <div className="nle-chat-text">{m.content}</div>
-                {m.failed && <div className="nle-error-text">Not delivered — see the error below.</div>}
-                {isEdit && appliedOps.length > 0 && (
-                  <ul className="nle-op-list">
-                    {appliedOps.slice(0, 8).map((op, i) => (
+                {trails.length > 0 && (
+                  <ul className="nle-tool-trail">
+                    {trails.map((t, i) => (
                       <li key={i}>
-                        <span className="nle-op-check" aria-hidden="true">✓</span>
-                        <span>{op}</span>
+                        <span className={`nle-trail-dot ${t.ok ? '' : 'bad'}`} aria-hidden="true" />
+                        <span>{t.summary || t.type}</span>
                       </li>
                     ))}
-                    {appliedOps.length > 8 && <li className="nle-muted">+{appliedOps.length - 8} more changes</li>}
                   </ul>
+                )}
+                <div className="nle-chat-text">{m.content}</div>
+                {m.failed && <div className="nle-error-text">Not delivered — see the error below.</div>}
+                {actions.length > 0 && (
+                  <div className="nle-action-list">
+                    {actions.map((action, idx) => {
+                      if (action.type === 'edit_timeline' && action.applied) {
+                        const ops = action.operations ?? []
+                        return (
+                          <div key={idx}>
+                            {ops.length > 0 && (
+                              <ul className="nle-op-list">
+                                {ops.slice(0, 8).map((op, i) => (
+                                  <li key={i}>
+                                    <span className="nle-op-check" aria-hidden="true">✓</span>
+                                    <span>{op}</span>
+                                  </li>
+                                ))}
+                                {ops.length > 8 && <li className="nle-muted">+{ops.length - 8} more changes</li>}
+                              </ul>
+                            )}
+                            <div className="nle-op-footer">
+                              <span className="nle-op-meta">
+                                Revision {action.revision}{action.aspect ? ` · ${action.aspect}` : ''} · applied
+                              </span>
+                              {action.revision === cursor && cursor > 1 && m.status !== 'proposed' && (
+                                <button type="button" className="nle-undo-link" onClick={onUndo} title="Undo this AI edit">
+                                  Undo
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      }
+                      const isProposed =
+                        !action.applied && !action.failed && m.status === 'proposed' && idx === actions.length - 1
+                      if (isProposed) {
+                        return (
+                          <div key={idx} className="nle-proposed-block">
+                            <span className="nle-proposed-title">Confirm: {describeAction(action)}</span>
+                            {action.type === 'publish' && (
+                              <span className="nle-muted nle-tiny">Publishing is disabled — this only creates a dry-run publish job.</span>
+                            )}
+                            <div className="nle-form-actions">
+                              <button type="button" className="nle-ghost-btn" onClick={() => dismiss(m)}>Dismiss</button>
+                              <button type="button" className="nle-small-btn active" onClick={() => execute(m)}>Run this</button>
+                            </div>
+                          </div>
+                        )
+                      }
+                      const badge = action.failed
+                        ? 'failed'
+                        : action.applied
+                          ? 'executed'
+                          : m.status === 'dismissed'
+                            ? 'dismissed'
+                            : m.status
+                      const detail = actionDetail(action)
+                      return (
+                        <div key={idx}>
+                          <div className="nle-action-row">
+                            <span className={`nle-action-badge ${badge}`}>{badge}</span>
+                            <span className="nle-action-desc">{describeAction(action)}</span>
+                            {detail && <span className="nle-action-detail">{detail}</span>}
+                          </div>
+                          {action.type === 'generate_caption' && action.result && (
+                            <CaptionBox result={action.result as Record<string, unknown>} />
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
                 )}
                 {m.warnings.length > 0 && (
                   <ul className="nle-warn-list">
@@ -278,35 +461,6 @@ export default function DirectorPanel({
                       <li key={i}>{w}</li>
                     ))}
                   </ul>
-                )}
-                {action && !isEdit && (
-                  <div className="nle-chat-action-row">
-                    {m.status === 'proposed' ? (
-                      <>
-                        <span className="nle-proposed-label">Proposed: {describeAction(action)}</span>
-                        <div className="nle-form-actions">
-                          <button type="button" className="nle-ghost-btn" onClick={() => dismiss(m)}>Dismiss</button>
-                          <button type="button" className="nle-small-btn active" onClick={() => execute(m)}>Run this</button>
-                        </div>
-                      </>
-                    ) : (
-                      <span className={`nle-action-badge ${m.status}`}>
-                        {m.status}: {describeAction(action)}
-                      </span>
-                    )}
-                  </div>
-                )}
-                {isEdit && action?.applied && (
-                  <div className="nle-op-footer">
-                    <span className="nle-op-meta">
-                      Revision {action.revision}{action.aspect ? ` · ${action.aspect}` : ''} · applied
-                    </span>
-                    {action.revision === cursor && cursor > 1 && (
-                      <button type="button" className="nle-undo-link" onClick={onUndo} title="Undo this AI edit">
-                        Undo
-                      </button>
-                    )}
-                  </div>
                 )}
                 {m.question && <div className="nle-chat-question">Question: {m.question}</div>}
                 <span className="nle-chat-time">{fmtClockTime(m.created_at)}</span>
@@ -319,7 +473,7 @@ export default function DirectorPanel({
             <RobotBadge small />
             <div className="nle-chat-bubble assistant thinking">
               <span className="nle-typing-dots"><i /><i /><i /></span>
-              <span className="nle-muted nle-tiny">AI Director is editing…</span>
+              <span className="nle-muted nle-tiny">AI Director is working…</span>
             </div>
           </div>
         )}

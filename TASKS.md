@@ -180,6 +180,13 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 - [x] Verified: 77/77 backend tests, clean frontend build, two headless-Chrome E2E suites against the live app (editing + render), live Director call with Z.ai GLM, benchmark on RTX 3060 Ti / i7-10700F / 32 GB
 - [ ] Real dashcam (Insta360 X2 360 reframed / Ace Pro) footage pass - pending user's clips
 
+## AI Director v2 (tool agent) - COMPLETE (2026-12-22)
+- [x] Tolerant JSON parsing + response_format=json_object + repair retry + post-tool prose acceptance
+- [x] Agent loop + read tools (job logs, app logs, QC, artifacts, publish jobs, health, timeline, analysis) + inspect_render (frames, scene cuts, dHash duplicates, vision)
+- [x] Auto actions (render/undo/redo/copy/job control/caption/analysis) + confirm-first actions (approve/reject, dry-run-only publish, publish retry/cancel, delete media/project)
+- [x] Frontend Director panel: tool trail, multi-action cards, caption box, confirm block, job/plan refresh, project-delete navigation
+- [x] Verified: 85 backend tests, clean frontend build, live Z.ai GLM checks (logs, trim 30s, render 30s, inspect, caption, approve, dry-run publish, delete flows), browser UI check
+
 ## Standing chores
 
 - [x] `CHANGELOG.md` maintained per milestone (M0–M9 + AI-VID redesign)

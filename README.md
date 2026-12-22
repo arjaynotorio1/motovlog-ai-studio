@@ -103,7 +103,7 @@ Open a project workspace (`/projects/:id`) to edit its timeline:
 - Timeline: drag to move/reorder, drag edges to trim, split at playhead, duplicate, delete, snap guides, collision resolution, linked camera audio, cross-track drag to overlay, track hide/mute/volume/duck, add/remove tracks, zoom/fit.
 - Versions: 16:9 and 9:16 are independent edit versions (framing is stored per version).
 - Revisions: every completed action is one saved revision; Undo/Redo walks revisions (Ctrl+Z / Ctrl+Shift+Z). The header shows Saving... / Saved just now.
-- AI Director chat: instructions apply directly to the timeline as an undoable revision (`edit_timeline` actions); replies list the applied changes and offer Undo. Nothing waits for approval until you press Render.
+- AI Director chat: a bounded tool-using agent - it reads job logs, app logs, QC reports, artifacts, health and render inspections (sampled frames + duplicate checks + vision), and can edit the timeline, render, re-run QC, control jobs, generate captions, or propose confirm-first actions (approve/reject, dry-run publish, delete media/project). Timeline edits are undoable revisions; publishing is dry-run only in this build.
 - Render: renders the open aspect version (`timeline` job) to `EDIT/timeline/vNNN/cut.mp4` and `FINAL/<platform>/timeline.mp4`; review and approve it on Review & Export before publishing.
 
 Design, API and benchmark details: `EDITOR_ARCHITECTURE.md`.

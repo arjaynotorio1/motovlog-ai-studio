@@ -1,6 +1,26 @@
 # Changelog
 
 
+## 2026-12-22 - AI Director v2: tool-using agent (logs, QC, renders, full action set)
+
+**Fixed**
+- Prose-wrapped model replies no longer drop actions: `_parse_model_output` recovers the JSON contract from leading/trailing prose, ```json fences, `<think >` blocks, duplicated concatenated objects and truncation; `clients._extract_reply` joins OpenAI content blocks; `json_mode` (`response_format: json_object`) is sent to OpenAI-compatible providers with automatic fallback if rejected; a first-step format-repair retry re-asks once for the JSON object; plain-text final answers after a tool step are accepted without a false "not valid JSON" warning.
+- Real incident fixed: "Tighten the edit to 30 seconds" on the 199.6s project had been dropped by the old strict parser; the project edit-plan is now at revision 2 with the video + linked camera audio trimmed to 0-30s and a fresh 30s 9:16 timeline render (job 2e134aef, 1080x1920, 30.00s).
+
+**Added**
+- Agent loop in `POST /api/projects/{id}/chat` (up to 6 steps): read tools run automatically and feed a `TOOL RESULT` back to the model; auto actions execute and can be chained (trim -> render -> get_job -> reply); confirm-first actions stop and wait for the "Run this" click. One assistant message stores the final reply, action results and `tool_trail`.
+- Read tools (`backend/app/agent/tools.py`): get_project_state, get_jobs, get_job, get_job_log (project-scoped, tail capped 32 KB, key-redacted), get_app_logs (project events.jsonl tail, REPORTS json, recent uvicorn/n8n log tails), get_qc_report, get_render_report, get_artifacts, get_publish_jobs, get_health, get_timeline, get_analysis, inspect_render.
+- `inspect_render` (`backend/app/agent/inspect.py`): samples frames of the latest final artifact (cached thumbs), scene-cut detection, perceptual dHash near-duplicate frame pairs, and a vision-model review (JSON summary/repeated/issues/scenes); cached per artifact stamp. When the provider does not return valid vision JSON the result says vision unavailable and still returns structural findings.
+- Auto actions: existing edit_timeline/create_fast_job/qc_check plus render_timeline (aspect/platform), undo_timeline, redo_timeline, copy_aspect, cancel_job, retry_job, refresh_analysis, generate_caption. create_fast_job and qc_check now run directly when requested.
+- Confirm-first actions: approve_artifact, reject_artifact, publish (ALWAYS forced to dry_run; requested now/schedule converted with a warning; no n8n call), retry_publish, cancel_publish, delete_media (also strips the asset's clips from timeline revisions), delete_project (delete_files optional, default false). `POST /chat/messages/{id}/execute` runs them through the same dispatcher and returns `results`/`jobs`/`project_deleted`.
+- Richer Director context: job ids/status/current stage/log availability, latest final artifact + approval state, latest QC scores, recent publish jobs, "publishing disabled - dry-run only" rule. New prompt lists every capability and tells the model to call tools instead of refusing.
+- Frontend Director panel: tool-trail lines ("Read job log ...", "Inspected final_video ..."), multiple action cards per message (executed/failed/proposed badges, job ids, revisions, caption box), confirm block with Run this/Dismiss, updated suggested commands; editor reloads timeline/jobs when the Director acts and navigates home when the project is deleted.
+
+**Verified**
+- `pytest backend/tests -q` -> **85 passed** (new `test_chat_agent.py`: parser recovery, repair retry, plain-text final after tool, live job/log tools + project scoping, trim->render chain + undo, confirm-first dry-run publish/approve/delete_media/delete_project, precheck error round-trip, inspect_render vision+duplicate+cache; updated `test_m4.py`).
+- Live on the running app with the real Z.ai GLM provider: job-log summary for job 5487efd5; 30s trim applied as revision 2 (video + camera audio 0-30s); render_timeline queued -> job 2e134aef succeeded in 8.1s -> final 30.00s 1080x1920; inspect_render structural check (0 duplicate pairs, 0 cuts; vision unavailable from GLM) flagged the older QC report; scratch project one-shot trim+render, caption, confirm-first approve, dry-run publish (mode dry_run, state dry_run, no n8n), delete_media (timeline clip stripped), delete_project with files removed; browser check confirmed tool trails + action cards render and a composer message returned real QC scores/defects (overall 93, visual 71) while noting the QC was for the older mixed.mp4.
+
+
 ## 2026-12-22 - NLE editor, footage understanding, autonomous AI Director
 
 **Added**

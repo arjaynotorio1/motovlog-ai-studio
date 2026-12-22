@@ -31,7 +31,7 @@ def test_chat_requires_provider(client, fixture_clip, monkeypatch):
     assert r.json()["error"]["code"] == "no_provider"
 
 
-def test_chat_proposes_and_executes_job(client, fixture_clip, fake_provider, monkeypatch):
+def test_chat_runs_fast_job_directly(client, fixture_clip, fake_provider, monkeypatch):
     base, _ = fake_provider
     _enable_chat_provider(client, base, monkeypatch)
     project_id = _setup_project(client, fixture_clip)
@@ -45,19 +45,18 @@ def test_chat_proposes_and_executes_job(client, fixture_clip, fake_provider, mon
     assert r.status_code == 200, r.text
     msg = r.json()
     assert msg["role"] == "assistant"
+    assert msg["status"] == "executed"
     assert len(msg["actions"]) == 1
-    assert msg["actions"][0]["type"] == "create_fast_job"
-    assert msg["actions"][0]["options"]["duration_s"] == 8
-    assert msg["status"] == "proposed"
-
-    r = client.post(f"/api/chat/messages/{msg['id']}/execute")
-    assert r.status_code == 202, r.text
-    body = r.json()
-    assert body["status"] == "executed"
-    assert len(body["jobs"]) == 1
-
-    job = poll_job(client, body["jobs"][0]["job_id"])
+    act = msg["actions"][0]
+    assert act["type"] == "create_fast_job"
+    assert act["applied"] is True
+    assert act["options"]["duration_s"] == 8
+    job_id = act["result"]["job_id"]
+    job = poll_job(client, job_id)
     assert job["status"] == "succeeded", json.dumps(job)[:2000]
+
+    r = client.get(f"/api/projects/{project_id}/jobs")
+    assert len(r.json()["jobs"]) == 1, "the repeated step from the fake model must not be executed twice"
 
     r = client.post(f"/api/chat/messages/{msg['id']}/execute")
     assert r.status_code == 409

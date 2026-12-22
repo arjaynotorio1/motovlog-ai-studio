@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api } from '../api'
 import type { Job, MediaAsset, MusicFile, Project } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog'
@@ -98,6 +98,7 @@ function ensureTrack(doc: PlanDoc, kind: TrackKind): Track {
 
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>()
+  const navigate = useNavigate()
   const [project, setProject] = useState<Project | null>(null)
   const [loadError, setLoadError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -220,6 +221,19 @@ export default function ProjectPage() {
       setError(e.message || 'Could not refresh the edit plan')
     }
   }, [id, setDocBoth])
+
+  const refreshJobsFromDirector = useCallback(async () => {
+    if (!id) return
+    try {
+      const j = await api.listJobs(id)
+      const active = j.jobs.find((x) => x.status === 'queued' || x.status === 'running')
+      const latest = active ?? j.jobs[0] ?? null
+      if (latest) setRenderJob(latest)
+      setNotice(active ? 'AI Director started a job — progress is shown below.' : 'AI Director updated the job list.')
+    } catch {
+      /* ignore */
+    }
+  }, [id])
 
   const commitDoc = useCallback(
     (next: PlanDoc, label: string) => {
@@ -1222,9 +1236,8 @@ export default function ProjectPage() {
             targetDuration={project.duration_s}
             onPlanChanged={reloadPlanFromServer}
             onUndo={handleUndo}
-            onJobCreated={() => {
-              setNotice('Job queued — see the render status and Review & Export.')
-            }}
+            onJobCreated={refreshJobsFromDirector}
+            onProjectDeleted={() => navigate('/')}
           />
         </div>
       )}

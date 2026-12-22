@@ -136,11 +136,22 @@ export interface ProviderTestResult {
 export interface ChatAction {
   type: string
   applied?: boolean
+  failed?: boolean
+  executed?: boolean
   revision?: number
   aspect?: string
   operations?: string[]
   options?: Record<string, unknown>
   target?: string
+  summary?: string
+  result?: Record<string, unknown>
+  [key: string]: unknown
+}
+
+export interface ToolTrailEntry {
+  type: string
+  ok?: boolean
+  summary?: string
 }
 
 export interface ChatMessage {
@@ -151,7 +162,16 @@ export interface ChatMessage {
   question: string | null
   status: 'proposed' | 'executed' | 'dismissed' | 'none' | string
   warnings: string[]
+  tool_trail?: ToolTrailEntry[]
   created_at: string
+}
+
+export interface ChatExecuteResult {
+  message_id: string
+  status: string
+  jobs: { job_id: string; job_type: string }[]
+  results: { type: string; ok: boolean; summary?: string; result?: Record<string, unknown> }[]
+  project_deleted?: boolean
 }
 
 export interface MusicFile {
@@ -303,9 +323,7 @@ export const api = {
   chatHistory: (projectId: string) =>
     request<{ messages: ChatMessage[] }>(`/api/projects/${projectId}/chat`),
   executeChatActions: (messageId: string) =>
-    request<{ message_id: string; status: string; jobs: { job_id: string; job_type: string }[] }>(
-      `/api/chat/messages/${messageId}/execute`, { method: 'POST' },
-    ),
+    request<ChatExecuteResult>(`/api/chat/messages/${messageId}/execute`, { method: 'POST' }),
   dismissChatActions: (messageId: string) =>
     request<{ message_id: string; status: string }>(`/api/chat/messages/${messageId}/dismiss`, { method: 'POST' }),
   publish: (

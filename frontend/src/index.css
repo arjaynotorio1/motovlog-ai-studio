@@ -1783,3 +1783,22 @@ canvas.pc-thumb, canvas.review-thumb { width: 100%; height: 100%; object-fit: co
 .nle-composer input:focus { border-color: var(--accent); }
 .nle-send-btn { width: 38px; height: 38px; border-radius: 50%; border: 0; background: var(--accent); color: #fff; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none; box-shadow: 0 4px 14px rgba(139, 92, 246, 0.4); padding: 0; }
 .nle-send-btn:disabled { opacity: 0.4; cursor: default; box-shadow: none; }
+
+/* Director tool trail + action results */
+.nle-tool-trail { list-style: none; margin: 0 0 6px; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.nle-tool-trail li { display: flex; align-items: flex-start; gap: 6px; font-size: 10.5px; color: var(--muted); line-height: 1.4; }
+.nle-trail-dot { width: 6px; height: 6px; border-radius: 50%; margin-top: 4px; background: var(--ok); flex: none; }
+.nle-trail-dot.bad { background: var(--bad); }
+.nle-action-list { display: flex; flex-direction: column; gap: 7px; margin-top: 6px; }
+.nle-action-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11.5px; }
+.nle-action-badge.proposed { background: var(--accent-dim); color: #d8ccff; border-color: var(--accent-border); }
+.nle-action-badge.dismissed { color: var(--muted); }
+.nle-action-badge.executed { background: rgba(63, 185, 111, 0.14); color: var(--ok); border-color: rgba(63, 185, 111, 0.35); }
+.nle-action-badge.failed { background: rgba(224, 90, 90, 0.14); color: #ffb4b4; border-color: rgba(224, 90, 90, 0.4); }
+.nle-action-desc { font-weight: 600; color: #e6e9f2; }
+.nle-action-detail { color: var(--muted); font-size: 10.5px; overflow-wrap: anywhere; }
+.nle-proposed-block { display: flex; flex-direction: column; gap: 6px; padding: 7px 8px; border: 1px solid var(--accent-border); border-radius: 8px; background: rgba(139, 92, 246, 0.08); }
+.nle-proposed-title { font-size: 11.5px; color: #e4dbff; font-weight: 600; }
+.nle-caption-box { margin-top: 5px; padding: 6px 8px; border-radius: 8px; background: rgba(0, 0, 0, 0.25); border: 1px solid #2e2745; font-size: 11.5px; display: flex; flex-direction: column; gap: 3px; line-height: 1.45; }
+.nle-caption-box strong { color: #fff; }
+.nle-caption-box em { font-style: normal; color: #c4b5fd; font-size: 10.5px; }
