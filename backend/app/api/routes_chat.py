@@ -122,12 +122,18 @@ def _timeline_context(db: Session, project: Project) -> list[str]:
                 fx = ""
                 effects = getattr(c, "effects", None) or []
                 if effects:
-                    fx = " effects=" + ",".join(f"{e.type}:{e.value:g}" for e in effects)
+                    parts = []
+                    for e in effects:
+                        val = (getattr(e, "params", None) or {}).get("value")
+                        parts.append(f"{e.type}:{val:g}" if isinstance(val, (int, float)) else e.type)
+                    fx = " effects=" + ",".join(parts)
                 tr = ""
-                if getattr(c, "transition_in", None) is not None and c.transition_in.enabled:
-                    tr += f" fade_in={c.transition_in.duration_s:g}"
-                if getattr(c, "transition_out", None) is not None and c.transition_out.enabled:
-                    tr += f" fade_out={c.transition_out.duration_s:g}"
+                tin = getattr(c, "transition_in", None)
+                if tin is not None:
+                    tr += f" fade_in={tin.duration_s:g}"
+                tout = getattr(c, "transition_out", None)
+                if tout is not None:
+                    tr += f" fade_out={tout.duration_s:g}"
                 aid = getattr(c, "asset_id", None)
                 aid_s = f"asset_id={aid} " if aid else ""
                 lines.append(
@@ -167,10 +173,16 @@ def _project_context(db: Session, project: Project, provider=None) -> str:
             )
             try:
                 info = footage.ensure_analysis(project, a, provider=provider)
-                scenes = [round(s, 1) for s in info.get("scene_cuts_s") or []]
+                scenes = [round(s, 1) for s in info.get("scenes") or []]
                 vis = info.get("vision") or {}
                 if vis.get("used") and vis.get("summary"):
-                    lines.append(f"    analysis: vision='{str(vis['summary'])[:240]}' scene_cuts={scenes[:16]}")
+                    descs = [
+                        f"{sc.get('start_s')}-{sc.get('end_s')}s: {str(sc.get('description'))[:90]}"
+                        for sc in (vis.get("scenes") or [])[:6]
+                        if isinstance(sc, dict) and sc.get("description")
+                    ]
+                    extra = (" scenes: " + " | ".join(descs)) if descs else ""
+                    lines.append(f"    analysis: vision='{str(vis['summary'])[:240]}'{extra} scene_cuts={scenes[:16]}")
                 else:
                     lines.append(
                         f"    analysis: vision unavailable ({str(vis.get('reason') or 'no vision provider')[:90]}); "

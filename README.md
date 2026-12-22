@@ -85,11 +85,33 @@ cd backend
 .venv\Scripts\python -m pytest tests -q
 ```
 
-47 tests: units, API flows, a fake provider server and a fake n8n webhook server, plus end-to-end render and publish flows — no real network needed.
+77 tests: units, API flows, a fake provider server and a fake n8n webhook server, plus end-to-end render, timeline-editor, AI Director and publish flows — no real network needed.
 
 ## Safety
 
 - Bound to `127.0.0.1`. Suite tools run via argument arrays (no shell), with timeouts and process-tree cancellation.
 - `INPUT/` and `REFERENCES/` are read-only; the suite's `guard_write()` enforces it in code.
 - Publishing requires an explicit approval of the exact artifact version; duplicates are prevented by database-level idempotency keys.
-- The AI assistant can only propose actions — it cannot execute, publish, or delete anything without a click.
+- The AI Director edits the project timeline autonomously (each change is one undoable revision with a summary in chat); final export and publishing still require explicit human approval of the exact artifact.
+
+## Editor (multitrack timeline + AI Director)
+
+Open a project workspace (`/projects/:id`) to edit its timeline:
+
+- Left tabs: Media (drag clips to the timeline, inspect footage analysis), Audio (upload music, drag to the Music track), Titles, Transitions, Effects.
+- Preview: synchronized multi-track player (proxies with stream fallback, camera/music audio, DOM titles, framing popover for per-version crop; transport with Space play/pause, progress seek, master volume, fullscreen).
+- Timeline: drag to move/reorder, drag edges to trim, split at playhead, duplicate, delete, snap guides, collision resolution, linked camera audio, cross-track drag to overlay, track hide/mute/volume/duck, add/remove tracks, zoom/fit.
+- Versions: 16:9 and 9:16 are independent edit versions (framing is stored per version).
+- Revisions: every completed action is one saved revision; Undo/Redo walks revisions (Ctrl+Z / Ctrl+Shift+Z). The header shows Saving... / Saved just now.
+- AI Director chat: instructions apply directly to the timeline as an undoable revision (`edit_timeline` actions); replies list the applied changes and offer Undo. Nothing waits for approval until you press Render.
+- Render: renders the open aspect version (`timeline` job) to `EDIT/timeline/vNNN/cut.mp4` and `FINAL/<platform>/timeline.mp4`; review and approve it on Review & Export before publishing.
+
+Design, API and benchmark details: `EDITOR_ARCHITECTURE.md`.
+
+Music files are referenced by filename inside the project's `AUDIO/music/` folder; the browser and the LLM never supply filesystem paths.
+
+## Camera footage (Insta360 X2 and Ace Pro)
+
+- **Insta360 X2 (360)**: `.insv` files are raw dual-fisheye and are rejected by import (`415 raw_insv`). Open them in Insta360 Studio, reframe/export a flat H.264 MP4 (keep the original files), then import that MP4 (or upload it in the editor). Do not rename `.insv` to `.mp4`.
+- **Insta360 Ace Pro**: import the MP4 directly. Letterboxed exports (e.g. 2560x1440 inside 3384x1440) are detected by the probe; use the preview Framing popover (Fill crops, zoom/offsets adjust) per aspect version so the 9:16 reel and the 16:9 cut are framed independently.
+- Project originals are never modified: imported files are copied into the project's `INPUT/` folder.

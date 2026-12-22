@@ -3,6 +3,7 @@ import json
 import math
 import struct
 import wave
+from pathlib import Path
 
 from app.editor import renderer
 from app.editor.ops import apply_operations
@@ -274,3 +275,47 @@ def test_timeline_render_refuses_empty_plan(client):
     r = client.post(f"/api/projects/{p['id']}/jobs", json={"job_type": "timeline", "options": {}})
     assert r.status_code == 409
     assert r.json()["error"]["code"] == "timeline_unavailable"
+
+
+def _trim_all_clips(doc: dict, duration_s: float) -> dict:
+    data = json.loads(json.dumps(doc))
+    for t in data["tracks"]:
+        for c in t["clips"]:
+            c["duration_s"] = duration_s
+    return data
+
+
+def test_timeline_job_explicit_aspect_overrides_active_version(client, fixture_clip):
+    p, _asset = _project_with_clip(client, fixture_clip, "Timeline Aspect")
+    pid = p["id"]
+
+    doc916 = client.get(f"/api/projects/{pid}/edit-plan?aspect=9:16").json()["doc"]
+    r = client.put(f"/api/projects/{pid}/edit-plan?aspect=9:16", json=_trim_all_clips(doc916, 4.0))
+    assert r.status_code == 200, r.text
+    assert r.json()["revision"] == 2
+
+    doc169 = client.get(f"/api/projects/{pid}/edit-plan?aspect=16:9").json()["doc"]
+    r = client.put(f"/api/projects/{pid}/edit-plan?aspect=16:9", json=_trim_all_clips(doc169, 6.0))
+    assert r.status_code == 200, r.text
+    # the last save made 16:9 the active version for legacy renders
+    r = client.post(
+        f"/api/projects/{pid}/jobs",
+        json={"job_type": "timeline", "options": {"platform": "instagram_reels", "aspect": "9:16"}},
+    )
+    assert r.status_code == 202, r.text
+    job = poll_job(client, r.json()["id"], timeout_s=300)
+    assert job["status"] == "succeeded", json.dumps(job)[:2500]
+
+    r = client.get(f"/api/projects/{pid}/artifacts")
+    finals = [a for a in r.json()["artifacts"] if a["type"] == "final_video"]
+    assert finals
+    latest = max(finals, key=lambda a: a["created_at"])
+    info = renderer.ffprobe_info(Path(latest["path"]))
+    assert (info["width"], info["height"]) == (1080, 1920), info
+    assert abs(info["duration_s"] - 4.0) < 0.35, info
+
+    r = client.post(
+        f"/api/projects/{pid}/jobs",
+        json={"job_type": "timeline", "options": {"platform": "instagram_reels", "aspect": "4:3"}},
+    )
+    assert r.status_code == 422

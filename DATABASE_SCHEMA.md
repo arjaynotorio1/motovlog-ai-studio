@@ -86,3 +86,10 @@ Reserved now so M2 does not migrate creatively around M1's schema.
 3. No video/audio binaries in the DB, ever.
 4. `events.jsonl` stays the suite's audit trail; the DB's `stage_runs`/logs are the app's own trail and never replace it.
 5. Timezone: store ISO-8601 strings with explicit offset; scheduling (M6) computes in `Asia/Manila` for display and input defaults.
+
+## Editor tables (editor phase, migration `17b607b04012_editor_edit_plan_tables`)
+
+- **edit_plan_state**: `project_id` TEXT PK FK projects(id) ON DELETE CASCADE, `active_aspect` TEXT ('9:16'|'16:9'), `updated_at` TEXT. One row per project; created on first editor access. Saving a version sets `active_aspect` to that aspect.
+- **edit_plan_revisions**: `id` TEXT PK, `project_id` FK CASCADE, `aspect` TEXT, `revision` INTEGER, `doc_json` TEXT (full `PlanDoc` v1), `source` TEXT (`init|edit|ai|restore`), `label` TEXT NULL, `created_at` TEXT; UNIQUE(`project_id`,`aspect`,`revision`). The plan document is stored as JSON (no media binaries), validated on write by the Pydantic schema (unique ids, clip kinds per track, no same-track overlaps).
+- **edit_plan_heads**: (`project_id`, `aspect`) PK FK CASCADE, `cursor` INTEGER, `max_revision` INTEGER, `updated_at` TEXT. Undo/redo move `cursor`; the next save deletes revisions `> cursor` and writes `cursor+1`.
+- Media derivatives (thumbnails, waveforms, 480p proxies, footage analysis JSON/contact sheets) are file caches under `backend/data/cache/{thumbs,waveforms,proxies,analysis}`, keyed by asset id + file size + mtime - never stored in the DB.

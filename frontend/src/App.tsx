@@ -26,8 +26,8 @@ export default function App() {
           element={
             <PlannedPage
               title="Timelines"
-              note="Timeline editing and edit-decision previews."
-              detail="No timeline/edit-decision data or editor exists in this build — the pipeline cuts deterministically (run_fast). Source clips are shown on each project workspace and in the Footage Library."
+              note="Timeline editing lives inside each project workspace."
+              detail="Open a project to edit its multitrack timeline (video, overlay, titles, audio, music), preview it, and render the active aspect version. Global list views for timelines are not part of this build."
             />
           }
         />

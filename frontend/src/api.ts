@@ -133,15 +133,55 @@ export interface ProviderTestResult {
   error: { code: string; message: string } | null
 }
 
+export interface ChatAction {
+  type: string
+  applied?: boolean
+  revision?: number
+  aspect?: string
+  operations?: string[]
+  options?: Record<string, unknown>
+  target?: string
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
-  actions: { type: string; options?: Record<string, unknown>; target?: string }[]
+  actions: ChatAction[]
   question: string | null
   status: 'proposed' | 'executed' | 'dismissed' | 'none' | string
   warnings: string[]
   created_at: string
+}
+
+export interface MusicFile {
+  file: string
+  size_bytes: number
+}
+
+export interface WaveformData {
+  peaks: number[]
+  sample_rate: number
+  duration_s: number
+}
+
+export interface AssetAnalysis {
+  asset_id: string
+  filename: string
+  duration_s: number
+  keyframes: { t: number; url: string }[]
+  has_contact_sheet: boolean
+  contact_sheet_url?: string
+  scenes: number[]
+  vision: {
+    used: boolean
+    provider?: string
+    model?: string
+    summary?: string
+    scenes?: { start_s: number; end_s: number; description: string }[]
+    reason?: string
+  }
+  generated_at: string
 }
 
 export interface PublishResult {
@@ -282,4 +322,44 @@ export const api = {
     request<{ title: string; description: string; hashtags: string[] }>(
       `/api/projects/${projectId}/generate-caption`, { method: 'POST', body: JSON.stringify({}) },
     ),
+
+  getEditPlan: (projectId: string, aspect: string) =>
+    request<import('./editor/types').EditPlanResponse>(
+      `/api/projects/${projectId}/edit-plan?aspect=${encodeURIComponent(aspect)}`,
+    ),
+  putEditPlan: (projectId: string, aspect: string, doc: unknown) =>
+    request<import('./editor/types').EditPlanResponse>(
+      `/api/projects/${projectId}/edit-plan?aspect=${encodeURIComponent(aspect)}`,
+      { method: 'PUT', body: JSON.stringify(doc) },
+    ),
+  undoEditPlan: (projectId: string, aspect: string) =>
+    request<import('./editor/types').EditPlanResponse>(
+      `/api/projects/${projectId}/edit-plan/undo?aspect=${encodeURIComponent(aspect)}`,
+      { method: 'POST' },
+    ),
+  redoEditPlan: (projectId: string, aspect: string) =>
+    request<import('./editor/types').EditPlanResponse>(
+      `/api/projects/${projectId}/edit-plan/redo?aspect=${encodeURIComponent(aspect)}`,
+      { method: 'POST' },
+    ),
+  listMusic: (projectId: string) =>
+    request<{ files: MusicFile[] }>(`/api/projects/${projectId}/music`),
+  getWaveform: (url: string) => request<WaveformData>(url),
+  getAnalysis: (projectId: string, assetId: string) =>
+    request<AssetAnalysis>(`/api/projects/${projectId}/media/${assetId}/analysis`),
+  refreshAnalysis: (projectId: string, assetId: string) =>
+    request<AssetAnalysis>(`/api/projects/${projectId}/media/${assetId}/analysis`, { method: 'POST' }),
+
+  mediaThumbUrl: (projectId: string, assetId: string, t = 0.5) =>
+    `/api/projects/${projectId}/media/${assetId}/thumb?t=${Number(t).toFixed(2)}`,
+  mediaWaveformUrl: (projectId: string, assetId: string) =>
+    `/api/projects/${projectId}/media/${assetId}/waveform`,
+  mediaStreamUrl: (projectId: string, assetId: string) =>
+    `/api/projects/${projectId}/media/${assetId}/stream`,
+  mediaProxyUrl: (projectId: string, assetId: string) =>
+    `/api/projects/${projectId}/media/${assetId}/proxy`,
+  musicStreamUrl: (projectId: string, file: string) =>
+    `/api/projects/${projectId}/music/${encodeURIComponent(file)}/stream`,
+  musicWaveformUrl: (projectId: string, file: string) =>
+    `/api/projects/${projectId}/music/${encodeURIComponent(file)}/waveform`,
 }

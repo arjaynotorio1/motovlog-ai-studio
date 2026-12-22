@@ -35,7 +35,13 @@ def _validated_options_json(job_type: str, options: dict) -> str:
         platform = str((options or {}).get("platform") or "instagram_reels")
         if platform not in PLATFORMS:
             raise ValueError(f"platform must be one of {sorted(PLATFORMS)}")
-        return json.dumps({"platform": platform}, separators=(",", ":"))
+        out = {"platform": platform}
+        aspect = (options or {}).get("aspect")
+        if aspect is not None:
+            if aspect not in ("9:16", "16:9"):
+                raise ValueError("aspect must be '9:16' or '16:9'")
+            out["aspect"] = aspect
+        return json.dumps(out, separators=(",", ":"))
     parsed = JobOptions(**options)
     parsed.model_validate_semantic()
     return json.dumps(parsed.model_dump(), separators=(",", ":"))
@@ -58,8 +64,17 @@ def _create_job_internal(db: Session, project_id: str, job_type: str, options: d
             raise error(422, "not_qcable", f"cannot QC artifact type '{artifact.type}'")
     elif job_type == "timeline":
         from ..editor import service as plan_service
+        opts = json.loads(options_json)
+        want_aspect = opts.get("aspect")
         try:
-            plan_service.current_doc_for_render(db, project)
+            if want_aspect:
+                aspect, doc, _meta = plan_service.get_or_create_doc(db, project, want_aspect)
+                if plan_service.timeline_duration(doc) <= 0.0:
+                    raise plan_service.PlanError("the timeline is empty - add clips before rendering")
+                plan_service.validate_references(doc, plan_service.asset_info(db, project), plan_service.music_info(project))
+                db.commit()
+            else:
+                plan_service.current_doc_for_render(db, project)
         except plan_service.PlanError as exc:
             raise error(409, "timeline_unavailable", str(exc))
     else:

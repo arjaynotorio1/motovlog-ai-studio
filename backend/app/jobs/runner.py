@@ -191,7 +191,7 @@ def _process_inner(job_id: str, cancel_event: threading.Event) -> None:
         run_stage("validate_qc", lambda: _stage_validate_qc(project_root, job_id, log))
     elif job_type == "timeline":
         ctx: dict = {}
-        run_stage("prepare", lambda: _stage_timeline_prepare(project_id, log, ctx))
+        run_stage("prepare", lambda: _stage_timeline_prepare(project_id, log, ctx, options))
         run_stage("render", lambda: _stage_timeline_render(project_id, project_root, options, log, cancel_event, ctx))
         run_stage("validate", lambda: _stage_timeline_validate(project_id, job_id, log, ctx))
     else:
@@ -403,14 +403,26 @@ def _fail_open_stages(db, job_id: str, message: str) -> None:
         stage.finished_at = utcnow_iso()
 
 
-def _stage_timeline_prepare(project_id: str, log: Callable, ctx: dict) -> dict:
+def _stage_timeline_prepare(project_id: str, log: Callable, ctx: dict, options: dict | None = None) -> dict:
     from ..editor import service as plan_service
     from ..editor.plan import timeline_duration
     with SessionLocal() as db:
         project = db.get(Project, project_id)
         if project is None:
             raise _StageFailure("project missing")
-        aspect, doc, meta = plan_service.current_doc_for_render(db, project)
+        wanted = (options or {}).get("aspect")
+        if wanted:
+            aspect, doc, meta = plan_service.get_or_create_doc(db, project, wanted)
+            if timeline_duration(doc) <= 0.0:
+                raise _StageFailure("the timeline is empty - add clips before rendering")
+            try:
+                plan_service.validate_references(
+                    doc, plan_service.asset_info(db, project), plan_service.music_info(project)
+                )
+            except plan_service.PlanError as exc:
+                raise _StageFailure(str(exc))
+        else:
+            aspect, doc, meta = plan_service.current_doc_for_render(db, project)
     ctx["aspect"] = aspect
     ctx["doc"] = doc
     ctx["revision"] = meta["cursor"]

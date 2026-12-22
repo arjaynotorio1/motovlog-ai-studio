@@ -172,6 +172,14 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 - [x] Frontend: ConfirmDialog, card/list delete, editor top-bar delete, clip remove `×`, folder checkbox default on
 - [x] Verified: 63/63 backend tests (9 new), clean build, live scratch-project checks, real projects untouched
 
+## NLE Editor + Autonomous AI Director - COMPLETE (2026-12-22)
+
+- [x] Backend: media cache endpoints (thumb/waveform/stream/proxy/music), edit-plan schema/ops/revisions API, deterministic timeline renderer + `timeline` job (explicit aspect support), footage analysis (keyframes/contact sheet/scenes/vision), autonomous `edit_timeline` Director action with warnings/undo, `music_file` filename-only security
+- [x] Frontend: mockup-style editor (top bar, left tabs Media/Audio/Titles/Transitions/Effects, synchronized multi-track preview with framing + transport, interactive timeline with drag/trim/split/snap/collision/linked clips/track controls/zoom, Director panel with applied-change summary + Undo + suggestions)
+- [x] Docs: `EDITOR_ARCHITECTURE.md` (design, API, schema, acceptance, benchmark, delivery status), README editor + Insta360 camera workflow, CHANGELOG, API_CONTRACTS, DATABASE_SCHEMA, DECISIONS
+- [x] Verified: 77/77 backend tests, clean frontend build, two headless-Chrome E2E suites against the live app (editing + render), live Director call with Z.ai GLM, benchmark on RTX 3060 Ti / i7-10700F / 32 GB
+- [ ] Real dashcam (Insta360 X2 360 reframed / Ace Pro) footage pass - pending user's clips
+
 ## Standing chores
 
 - [x] `CHANGELOG.md` maintained per milestone (M0–M9 + AI-VID redesign)

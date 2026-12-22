@@ -1,5 +1,28 @@
 # Changelog
 
+
+## 2026-12-22 - NLE editor, footage understanding, autonomous AI Director
+
+**Added**
+- Track-based multitrack editor (schema v1) per aspect version (9:16 / 16:9 independent): tracks video/overlay/title/audio_camera/audio_music, clips media/audio/title/music, per-clip effects (brightness, contrast, saturation, grayscale, blur, vignette), fade transitions, per-version framing (fill/fit, zoom, offsets). Stored in `edit_plan_*` tables (migration `17b607b04012`), revision history with server-side undo/redo/copy-aspect.
+- Deterministic FFmpeg timeline renderer and `timeline` job (stages prepare/render/validate; options `{platform, aspect?}`): multi-track compositing, titles, audio mix with ducking/sidechain, fade in/out, effects, framing; output `EDIT/timeline/vNNN/cut.mp4` + `FINAL/<platform>/timeline.mp4`; registers `final_video`/`master_mix` artifacts; approval/publish flow unchanged.
+- Media cache endpoints: thumbnails (`thumb?t=`), waveforms, range stream, 480p preview proxy, music list/stream/waveform, contact sheet; cached under `backend/data/cache`.
+- Footage understanding: keyframes, contact sheet, scene cuts, optional vision summary via provider image input; cached per asset; surfaced in the Media panel and in the Director context (with explicit "vision unavailable" state when no image-capable provider).
+- Autonomous AI Director: `edit_timeline` action with validated operations applied immediately as one `source=ai` revision (summary + Undo shown in chat); follow-ups see the updated timeline; invalid ops produce warnings; `create_fast_job`/`qc_check` proposals unchanged. Ops engine in `backend/app/editor/ops.py`.
+- Music security: `music_file` (bare filename in project `AUDIO/music/`) replaces `music_path` in job options, timeline clips, chat prompt and UI; path-like values rejected.
+- Frontend editor overhaul (mockup-style): top bar (project breadcrumb, undo/redo, save state, 16:9/9:16 versions, Render + live job/stage status, link to Review & Export); Media panel (upload/path import, search, thumbnails, drag-to-timeline, add at playhead, analysis panel); Audio panel (upload, waveform preview, drag/add); Titles/Transitions/Effects panels; synchronized preview player (proxies with stream fallback, titles as overlays, camera/music audio with ducking, master volume, transport, framing popover, fullscreen); interactive timeline (drag/move/reorder, edge trim, split, duplicate, delete, snapping with guide, collision resolution, linked A/V clips, cross-track move to overlay, track hide/mute/volume/duck/add/remove, zoom/fit, filmstrips, waveforms, ruler/playhead, keyboard shortcuts); Director panel (applied-change checklists, Undo on the latest AI revision, warnings, suggested commands, provider selector).
+- Backend tests: `test_media_ext.py` (3), `test_editor.py` (6 including multi-track render E2E both aspects + explicit-aspect render), `test_director_editor.py` (4: vision analysis, autonomous edit_timeline apply/undo, invalid-op warnings persisted, music filename flow), update of existing music tests.
+- Live browser E2E (headless Chrome CDP, two suites) and a live Director test with the configured Z.ai GLM provider; benchmark recorded in `EDITOR_ARCHITECTURE.md` section 8.
+
+**Verified**
+- `pytest backend/tests -q` -> **77 passed**.
+- `npm run build` -> clean (`tsc -b` + vite).
+- Browser E2E #1: title add/edit/drag/trim, effects, fade, split at playhead with linked audio, undo/redo, music add, media drag to overlay lane, aspect independence, timeline render 1080x1920 / 26 s succeeded with artifacts.
+- Browser E2E #2: Space play/pause, move with collision resolution, linked trims (left in_s / right), cross-track move to overlay, toolbar/keyboard delete, Ctrl+Z / Ctrl+Shift+Z.
+- Live Director: trim + title + music request applied as revision 2 with a follow-up question.
+
+**Measured on RTX 3060 Ti 8 GB / i7-10700F / 32 GB RAM** (1080p30 15 s source): cached thumb 5.2 ms, waveform 5.4 ms, proxy generation 0.99 s (0.066x realtime), proxy 256 KB range 5.8 ms, source range 4.1 ms, timeline render 15 s output in 3.33 s (0.22x realtime).
+
 ## 2026-12-22 — Delete support: projects (optional folder removal) and media clips
 
 **Added**

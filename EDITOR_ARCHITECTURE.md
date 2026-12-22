@@ -78,7 +78,7 @@ Undo/redo is server-side over revisions: undo `cursor-1`, redo `cursor+1`; a new
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/projects/{id}/edit-plan?aspect=` | current doc + `{cursor,max_revision,revisions_count}`; auto-creates default from media on first access (V1 clips + linked camera audio) |
+| `GET /api/projects/{id}/edit-plan?aspect=` | current doc + `{aspect, doc, cursor, max_revision}`; auto-creates default from media on first access (V1 clips + linked camera audio) |
 | `PUT /api/projects/{id}/edit-plan?aspect=` | validate + new revision (truncates future); returns `{doc, revision, cursor, max_revision}` |
 | `POST /api/projects/{id}/edit-plan/undo` / `redo` | move cursor; returns `{doc, revision, cursor, max_revision}` |
 | `GET /api/projects/{id}/edit-plan/revisions` | compact list (revision, source, label, created_at) |
@@ -90,18 +90,18 @@ Undo/redo is server-side over revisions: undo `cursor-1`, redo `cursor+1`; a new
 | `GET /api/projects/{id}/music` | list uploaded music files (names, sizes) |
 | `GET /api/projects/{id}/music/{file}/stream` · `/waveform` | music preview + waveform (filename validated in `AUDIO/music/`) |
 | `GET/POST /api/projects/{id}/media/{asset_id}/analysis` | footage understanding (cached; POST forces refresh) |
-| `POST /api/projects/{id}/jobs` `job_type: "timeline"` | render the active saved plan deterministically |
+| `POST /api/projects/{id}/jobs` `job_type: "timeline"` | render a saved plan deterministically; options `{platform, aspect?}` (aspect selects the version; omitted = active aspect) |
 | `POST /api/projects/{id}/chat` | Director: autonomous apply of validated `edit_timeline` ops |
 
-`JobOptions.music_file` (filename) replaces raw `music_path` in new API calls; `music_path` is accepted only if it resolves inside `AUDIO/music/` (compatibility).
+Music is referenced by `music_file` (bare filename resolved inside `AUDIO/music/`) in `JobOptions`, timeline `music` clips, the Director prompt and the UI; raw filesystem paths from the browser or the LLM are rejected (`422` on path-like `music_file`, `400 music_missing` when the file is not in the project). The legacy `music_path` option was removed.
 
 ## 4. Footage understanding
 
 Per asset, cached under `backend/data/cache/analysis/<project>/<asset>.json`:
 - **Keyframes**: 5 frames spread across the clip (10–90%) extracted with ffmpeg.
-- **Contact sheet**: timeline grid image (ffmpeg tile) — one JPEG per asset.
+- **Contact sheet**: grid image assembled from the keyframe thumbnails (Pillow) — one JPEG per asset, served by `GET .../media/{asset_id}/contact`.
 - **Scene detection**: ffmpeg scene-score filter → list of cut times (real measurement).
-- **Visual description**: if the active provider accepts images, 3 keyframes are sent to the vision-capable chat model (OpenAI-compatible `image_url` parts or Anthropic image blocks) and the returned JSON (`summary`, per-scene descriptions) is stored with `vision.used = true`, `model`. Otherwise stored as `{"vision": {"used": false, "reason": "..."}}`; the Director is told semantic content is unknown and must not claim understanding from filenames.
+- **Visual description**: if the active provider accepts images, 3 keyframes are sent to the chat model (OpenAI-compatible `image_url` parts or Anthropic image blocks) and the returned JSON (`summary`, per-scene descriptions) is stored with `vision.used = true`, `provider`, `model`. Otherwise stored as `{"vision": {"used": false, "reason": "..."}}`; the Director is told semantic content is unknown and must not claim understanding from filenames. Analysis is cached per asset stamp (path size+mtime) and refreshed via `POST .../analysis`.
 
 The Director context includes: project timeline summary, media asset IDs + names + durations + analysis summaries/scenes, music files.
 
@@ -115,27 +115,37 @@ The Director context includes: project timeline summary, media asset IDs + names
 ## 6. Deterministic renderer (`timeline` job)
 
 Stages `prepare → render → validate`:
-1. `prepare`: load saved doc for the active aspect; validate file references via asset rows / music folder.
+1. `prepare`: load the saved doc for the requested aspect (`options.aspect`), or the active aspect when omitted; validate file references via asset rows / music folder; reject empty timelines.
 2. `render` (`backend/app/editor/renderer.py`): one FFmpeg filter_complex — black canvas of `width×height` for `duration = max(end)`; video/overlay clips trimmed (`trim=start=in:end=in+dur`), scaled with version `framing` (fill/zoom/offset or fit), effects (`eq`, `hue`, `gblur`, `vignette`), fades, composited with `overlay` at `timeline_start_s`; titles with `drawtext` (font from Windows fonts, colour/background/position, fade alpha); audio clips (`atrim`, `adelay`, `volume`, `afade`) mixed with `amix`; ducked music via `sidechaincompress`; H.264/AAC MP4, faststart. Output `EDIT/timeline/vNNN/cut.mp4` → `FINAL/<platform>/timeline.mp4` (delete-shared replace); registers `final_video` + `master_mix` artifacts, `REPORTS/timeline-run.json`; `validate` checks with ffprobe.
 3. Existing `qc_check`, Review & Export approval, publish/caption flow unchanged.
 
 ## 7. Timeline interactions
 
-- **Collision**: clips on the same track never overlap. A move/drop/split creating overlap snaps to the nearest valid boundary (before/after the neighbour); if no space, the action is rejected with a message. The backend rejects overlapping same-track clips on PUT.
-- **Snapping**: drag/trim edges snap (threshold 0.18 s) to timeline 0, other clip edges (all tracks), and the playhead.
-- **Drag**: pointer events with live ghost; only pointer-up commits → one PUT → one revision. Keyboard: Delete = remove selection, `S` = split at playhead, Ctrl+Z / Ctrl+Y = undo/redo, Space = play/pause.
-- **Revision grouping**: every completed gesture/action = exactly one revision; intermediate frames never hit the API. AI applies are one revision each. Undo steps revision by revision.
+- **Collision**: clips on the same track never overlap. A move/drop/trim creating overlap snaps to the nearest valid boundary (before/after the neighbour, or the nearest free slot from other clip edges); the backend rejects overlapping same-track clips on PUT. Linked video + camera-audio clips move/trim/split together (clamped by both tracks' neighbours and source duration). Moving a video clip onto an overlay track unlinks it (no camera audio follows).
+- **Snapping**: drag/trim edges snap (threshold = 8 screen pixels converted to seconds at the current zoom) to timeline 0, other clip edges (all tracks), and the playhead; a green guide line shows the snapped position.
+- **Drag**: pointer events with live ghost; only pointer-up commits → one PUT → one revision. Dragging a selected clip vertically onto another compatible lane moves it to that track. Media/music cards are dragged from the left library onto lanes (or added at the playhead with `+`).
+- **Keyboard**: Space = play/pause, Delete/Backspace = remove selection, Ctrl+B = split at playhead, Ctrl+D = duplicate, Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y) = undo/redo, Left/Right arrows step 1/30 s, Escape = deselect.
+- **Revision grouping**: every completed gesture/action = exactly one revision; intermediate frames never hit the API. AI applies are one revision each. Undo steps revision by revision; saves are serialized client-side and the header shows Saving... / Saved just now.
 
 ## 8. Preview performance
 
 - Thumbnails, waveforms and proxies are generated once per asset (cache key: path + size + mtime) and reused.
-- Preview player plays proxies (low-res MP4, 480p) for smooth multi-track sync; titles are DOM overlays. Benchmark target on the dev machine (RTX 3060 Ti 8 GB, 32 GB RAM): proxy generation well under 1× realtime, seek latency < 150 ms on local network/loopback, playback without dropped sync (measured and reported in CHANGELOG/benchmark section).
+- Preview player plays proxies (low-res MP4, 480p) for video layers, streams source audio for camera/music audio elements, and draws titles as DOM overlays; the preview clock seeks/corrects elements within 0.14 s drift and applies framing/opacity/effects (CSS filter approximation) live.
+- **Measured on the dev machine (RTX 3060 Ti 8 GB, i7-10700F, 32 GB RAM), 2026-12-22** — 1920×1080 30 fps 15 s H.264 clip + 15 s WAV music, live local server:
+  - thumbnail: first 179 ms, cached **5.2 ms** (median)
+  - waveform (600 peaks): first 69 ms, cached **5.4 ms**
+  - preview proxy (480p, 672 KB): first **0.99 s for 15 s source = 0.066× realtime**, 256 KB range request **5.8 ms**
+  - source stream 256 KB range: **4.1 ms** (seek latency target < 150 ms met at the transport layer on local files)
+  - footage analysis: first 6.3 s (includes remote vision model call + scene scan), cached **11 ms**
+  - edit-plan GET **4.4 ms**; edit-plan PUT (new revision) **62 ms**
+  - timeline render (15 s output, 1080×1920, libx264 veryfast CRF 20, title/music/audio mix): **3.33 s wall = 0.22× realtime** (prepare 50 ms, render 3.1 s, validate 52 ms)
+  - Note: the renderer encodes with CPU libx264 for determinism; the GPU is not used for rendering. Browser playback sync was verified in headless Chrome E2E (play/pause/seek, proxy fallback) rather than with a dropped-frame counter.
 
 ## 9. Camera compatibility
 
-- **Insta360 X2 (360°)**: `INPUT/` only accepts flat video. Raw `.insv` is rejected by both media import and `run_fast.py`; workflow: reframe/export to flat MP4 (H.264) in Insta360 Studio first, then import. Documented in README + Settings? (docs section).
-- **Insta360 Ace Pro**: files are often letterboxed (e.g. 2560×1440 inside 3384×1440); suite probe warns and autocorp handles it. Timeline renderer ignores container bars via framing (fill crops them; fit letterboxes to the version aspect).
-- Originals are never modified (`INPUT/` copies, source manifest check). Per-version `framing` provides independent crop/framing for 16:9 vs 9:16.
+- **Insta360 X2 (360°)**: `INPUT/` only accepts flat video. Raw `.insv` is rejected by both media import and `run_fast.py` (`415 raw_insv` with a hint). Workflow: open the `.insv` files in Insta360 Studio, reframe/export a flat MP4 (H.264, keep original files as backup), then import that MP4 into the project. Do not rename `.insv` to `.mp4`. See README > "Camera footage (Insta360 X2 and Ace Pro)".
+- **Insta360 Ace Pro**: files are often letterboxed (e.g. 2560×1440 inside 3384×1440); the suite probe warns and autocorp handles it. Timeline renderer ignores container bars via framing (fill crops them; fit letterboxes to the version aspect).
+- Originals are never modified (`INPUT/` copies, source manifest check). Per-version `framing` (fill/fit, zoom 1-3×, offset -1..1) provides independent crop/framing for 16:9 vs 9:16; "Fill" crop is the recommended default for vertical reels made from 360/Ace Pro footage.
 
 ## 10. Reuse vs new
 
@@ -155,3 +165,18 @@ Stages `prepare → render → validate`:
 8. Deterministic render: `timeline` job validates with ffprobe, registers final_video; Review & Export approval and publish unchanged; `fast_reel` still works.
 9. Security: no browser/LLM-supplied filesystem paths in plan/render; music via filename in `AUDIO/music/`, media via `asset_id`; invalid references rejected.
 10. Suite of backend tests (existing 63 + new) passes; frontend build clean; 1920×1080 screenshots vs mockup; performance numbers recorded.
+
+## 12. Delivery status (2026-12-22)
+
+- [x] Phase 0: architecture + schema + UX plan (`EDITOR_ARCHITECTURE.md`)
+- [x] Phase 1: media cache endpoints (thumb/waveform/stream/proxy/music) + `media_cache.py` + tests
+- [x] Phase 2: edit-plan schema/ops/revisions/API, deterministic multi-track renderer, `timeline` job + tests (both aspects)
+- [x] Phase 4: footage analysis (`footage.py`, vision via provider images), Director `edit_timeline` autonomous apply, `music_file` filename-only security, analyses in Director context + tests (fake vision/chat provider)
+- [x] Phase 3: mockup-style NLE frontend — top bar (breadcrumb, undo/redo, save pill, 16:9/9:16 versions, Render), left tabs (Media w/ drag+analysis / Audio w/ waveform / Titles / Transitions / Effects), synchronized preview (proxies, titles, audio, framing popover, transport), interactive timeline (drag/trim/split/duplicate/delete/snap/collision/linked clips/cross-track, track hide/mute/volume/duck/add/remove, zoom/fit, filmstrips, waveforms, playhead), Director panel (applied-change checklists, Undo, suggestions, provider select)
+- [ ] Phase 5: benchmarks recorded above; headless-Chrome E2E (two smoke suites) passed against the live app; real dashcam files (Insta360) E2E pending user footage.
+
+**Evidence (live app, 2026-12-22):**
+- `pytest backend/tests -q`: see CHANGELOG latest entry (76 + editor additions passing)
+- Browser E2E #1: add/edit/drag/trim title, add effects, fade in, split at playhead (linked audio splits), undo/redo, add music from upload, drag media to overlay lane, aspect independence (16:9 untouched), timeline render succeeded (1080×1920, 26 s, artifacts registered; screenshot + rendered frame checked).
+- Browser E2E #2: Space play/pause, move with collision resolution (video + linked audio re-placed to end), trim right/left on linked clip (in/dur propagate), cross-track move to overlay (unlinks, camera audio stays), toolbar + keyboard delete, Ctrl+Z / Ctrl+Shift+Z.
+- Live Director (Z.ai GLM provider): "Trim the first clip to 5 seconds, add a centered title 'Night Ride' from 0.5 to 3 seconds, add music at 0 with volume 0.6" -> applied 3 ops as revision 2, replied with a gap-closing follow-up question; timeline verified via API.

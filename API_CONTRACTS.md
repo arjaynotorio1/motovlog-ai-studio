@@ -194,3 +194,30 @@ Webhook submission payload (app → n8n): `{ idempotency_key, publish_job_id, pr
 ## Chat/publish readiness signal
 
 `GET /api/health` includes `n8n_webhook_configured`, `timezone`, `publish_scheduled`, `publish_failed`, `publish_overdue`.
+
+## Editor, media cache and AI Director (2026-12-22)
+
+### Edit plan
+- `GET /api/projects/{id}/edit-plan?aspect=9:16|16:9` -> `{ aspect, doc, cursor, max_revision }`. First access auto-creates revision 1 from the project's imported media (sequential V1 video clips + linked camera-audio clips).
+- `PUT /api/projects/{id}/edit-plan?aspect=` (body = full `PlanDoc`) -> validates schema/references/overlaps, truncates revisions after the cursor, creates revision `cursor+1` (`source=edit`), and marks this aspect as the active version. Returns `{ aspect, doc, revision, cursor, max_revision }`. `422` on invalid plan.
+- `POST .../edit-plan/undo` / `redo` -> moves the cursor; returns `{ aspect, doc, revision, cursor, max_revision }`. `409` when nothing to undo/redo.
+- `GET .../edit-plan/revisions` -> `{ revisions: [{ id, aspect, revision, source, label, created_at, current }] }`.
+- `POST .../edit-plan/copy` body `{from, to}` -> copies one aspect version to the other as a new revision.
+
+### Media cache (cached under `backend/data/cache`, keyed by file size+mtime)
+- `GET /api/projects/{id}/media/{asset_id}/thumb?t=<sec>` -> JPEG frame (480w).
+- `GET .../media/{asset_id}/waveform` -> `{ peaks: [0..1] (max 600), sample_rate, duration_s }`.
+- `GET .../media/{asset_id}/stream` -> byte-range streaming of the source file.
+- `GET .../media/{asset_id}/proxy` -> cached 480p H.264/AAC preview MP4 (byte-range streaming); generated on first request.
+- `GET .../media/{asset_id}/analysis` -> `{ asset_id, filename, duration_s, keyframes: [{t, url}], has_contact_sheet, contact_sheet_url?, scenes: [cut times], vision: { used, provider?, model?, summary?, scenes?: [{start_s,end_s,description}], reason? }, generated_at }`; `POST .../analysis` forces regeneration (vision is called only when an enabled provider with key exists; failure is cached as `vision.used=false` + reason).
+- `GET .../media/{asset_id}/contact` -> contact-sheet JPEG.
+- `GET /api/projects/{id}/music` -> `{ files: [{ file, size_bytes }] }`; `GET .../music/{filename}/stream` and `.../waveform`.
+
+### Timeline job
+- `POST /api/projects/{id}/jobs` `{ job_type: "timeline", options: { platform, aspect? } }`. `aspect` selects 9:16 or 16:9 (defaults to the active version). `409 timeline_unavailable` when the selected timeline is empty or references missing media; `422` for invalid options. Stages: `prepare`, `render`, `validate`. Outputs `EDIT/timeline/vNNN/cut.mp4` and `FINAL/<platform>/timeline.mp4`; registers `final_video` + `master_mix` artifacts (approval/publish unchanged).
+
+### Chat (AI Director)
+- `POST /api/projects/{id}/chat` `{ message, provider_id? }` -> assistant message `{ id, role, content, actions, question, status, warnings, created_at }`.
+- New action type `edit_timeline`: `{ "type": "edit_timeline", "operations": [ ... ] }`. Supported ops: `add_clip`, `move_clip`, `trim_clip`, `split_clip`, `delete_clip`, `duplicate_clip`, `add_title`, `update_title`, `set_transition`, `add_effect`, `remove_effect`, `set_track`, `add_track`, `remove_track`, `set_music`, `set_framing` (see `backend/app/editor/ops.py`). Valid operations are applied immediately as one revision and the action is returned as `{ type: "edit_timeline", applied: true, aspect, revision, operations: [descriptions] }` with message `status="executed"`; invalid operations are dropped and returned in `warnings` (persisted with the message in history). `GET /api/projects/{id}/chat` returns the same shape including stored warnings.
+- `create_fast_job` options use `music_file` (filename from the music list) instead of `music_path`; `qc_check` unchanged. `music_file` must be a bare filename (path-like values -> `422`); missing file in `AUDIO/music/` -> `400 music_missing`.
+- `POST /api/chat/messages/{id}/execute` / `dismiss` apply only to `proposed` messages (`create_fast_job`, `qc_check`); applied `edit_timeline` messages return `409 already_handled`.
