@@ -30,6 +30,12 @@ def _validated_options_json(job_type: str, options: dict) -> str:
     if job_type == "qc_check":
         parsed = QCJobOptions(**options)
         return json.dumps({"artifact_id": parsed.artifact_id}, separators=(",", ":"))
+    if job_type == "timeline":
+        from ..config import PLATFORMS
+        platform = str((options or {}).get("platform") or "instagram_reels")
+        if platform not in PLATFORMS:
+            raise ValueError(f"platform must be one of {sorted(PLATFORMS)}")
+        return json.dumps({"platform": platform}, separators=(",", ":"))
     parsed = JobOptions(**options)
     parsed.model_validate_semantic()
     return json.dumps(parsed.model_dump(), separators=(",", ":"))
@@ -50,6 +56,12 @@ def _create_job_internal(db: Session, project_id: str, job_type: str, options: d
             raise error(404, "artifact_not_found", "qc artifact not found in this project")
         if artifact.type not in {"final_video", "master_mix", "preview"}:
             raise error(422, "not_qcable", f"cannot QC artifact type '{artifact.type}'")
+    elif job_type == "timeline":
+        from ..editor import service as plan_service
+        try:
+            plan_service.current_doc_for_render(db, project)
+        except plan_service.PlanError as exc:
+            raise error(409, "timeline_unavailable", str(exc))
     else:
         opts = json.loads(options_json)
         if opts.get("music_path") and not Path(opts["music_path"]).is_file():

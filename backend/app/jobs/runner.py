@@ -9,13 +9,14 @@ from sqlalchemy import select
 
 from ..adapters import suite_tools
 from ..adapters.suite_tools import ToolError
-from ..config import LOGS_DIR
+from ..config import LOGS_DIR, settings
 from ..db import SessionLocal
 from ..models import Artifact, Job, Project, StageRun, new_id, utcnow_iso
 
 JOB_STAGES: dict[str, list[str]] = {
     "fast_reel": ["probe", "fast_run", "validate"],
     "qc_check": ["qc_measure", "validate_qc"],
+    "timeline": ["prepare", "render", "validate"],
 }
 
 _queue: "queue.Queue[str]" = queue.Queue()
@@ -124,6 +125,7 @@ def _process_inner(job_id: str, cancel_event: threading.Event) -> None:
         db.commit()
         options = json.loads(job.options_json)
         project_root = Path(project.root_path)
+        project_id = project.id
         job_type = job.job_type
 
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -187,6 +189,11 @@ def _process_inner(job_id: str, cancel_event: threading.Event) -> None:
     if job_type == "qc_check":
         run_stage("qc_measure", lambda: _stage_qc_measure(project_root, options, log, cancel_event))
         run_stage("validate_qc", lambda: _stage_validate_qc(project_root, job_id, log))
+    elif job_type == "timeline":
+        ctx: dict = {}
+        run_stage("prepare", lambda: _stage_timeline_prepare(project_id, log, ctx))
+        run_stage("render", lambda: _stage_timeline_render(project_id, project_root, options, log, cancel_event, ctx))
+        run_stage("validate", lambda: _stage_timeline_validate(project_id, job_id, log, ctx))
     else:
         run_stage("probe", lambda: _stage_probe(project_root, options, log, cancel_event))
         run_stage("fast_run", lambda: _stage_fast_run(project_root, options, log, cancel_event))
@@ -387,3 +394,73 @@ def _fail_open_stages(db, job_id: str, message: str) -> None:
         stage.status = "failed"
         stage.error_details = message
         stage.finished_at = utcnow_iso()
+
+
+def _stage_timeline_prepare(project_id: str, log: Callable, ctx: dict) -> dict:
+    from ..editor import service as plan_service
+    from ..editor.plan import timeline_duration
+    with SessionLocal() as db:
+        project = db.get(Project, project_id)
+        if project is None:
+            raise _StageFailure("project missing")
+        aspect, doc, meta = plan_service.current_doc_for_render(db, project)
+    ctx["aspect"] = aspect
+    ctx["doc"] = doc
+    ctx["revision"] = meta["cursor"]
+    dur = timeline_duration(doc)
+    log(f"timeline plan aspect={aspect} revision={meta['cursor']} duration={dur:.2f}s tracks={len(doc.tracks)}")
+    return {"aspect": aspect, "revision": meta["cursor"], "duration_s": dur}
+
+
+def _stage_timeline_render(project_id: str, project_root: Path, options: dict, log: Callable, cancel_event, ctx: dict) -> dict:
+    from ..editor import renderer
+    from ..models import MediaAsset
+    doc = ctx.get("doc")
+    if doc is None:
+        raise _StageFailure("timeline plan missing")
+
+    def resolve_asset(aid: str):
+        with SessionLocal() as db:
+            a = db.get(MediaAsset, aid)
+            if a is None or a.project_id != project_id or not Path(a.managed_path).is_file():
+                return None
+            return Path(a.managed_path)
+
+    def resolve_music(name: str):
+        p = project_root / "AUDIO" / "music" / name
+        return p if p.is_file() else None
+
+    platform = str(options.get("platform") or "instagram_reels")
+    try:
+        out = renderer.render_timeline(
+            doc, project_root, platform, ctx["revision"], ctx["aspect"],
+            resolve_asset, resolve_music, log, cancel_event, timeout=settings.timeout_run,
+        )
+    except renderer.RenderError as exc:
+        if cancel_event.is_set():
+            raise _Cancelled()
+        raise _StageFailure(str(exc))
+    ctx.update(out)
+    return {"cut": str(out["cut"]), "final": str(out["final"]), "version": out["tag"]}
+
+
+def _stage_timeline_validate(project_id: str, job_id: str, log: Callable, ctx: dict) -> dict:
+    from ..editor import renderer
+    final = ctx.get("final")
+    cut = ctx.get("cut")
+    doc = ctx.get("doc")
+    if final is None or cut is None:
+        raise _StageFailure("render produced no output")
+    info = renderer.ffprobe_info(final)
+    if info["duration_s"] <= 0 or info["width"] <= 0:
+        raise _StageFailure("ffprobe could not read the rendered timeline")
+    if (info["width"], info["height"]) != (doc.width, doc.height):
+        raise _StageFailure(
+            f"unexpected resolution {info['width']}x{info['height']} (wanted {doc.width}x{doc.height})"
+        )
+    log(f"validated timeline output: {final} ({info['duration_s']:.2f}s {info['width']}x{info['height']})")
+    with SessionLocal() as db:
+        db.add(Artifact(id=new_id(), project_id=project_id, job_id=job_id, type="final_video", path=str(final), validation="passed"))
+        db.add(Artifact(id=new_id(), project_id=project_id, job_id=job_id, type="master_mix", path=str(cut), validation="passed"))
+        db.commit()
+    return {"output": str(final), "duration_s": round(info["duration_s"], 2), "width": info["width"], "height": info["height"]}

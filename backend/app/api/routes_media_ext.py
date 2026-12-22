@@ -1,0 +1,156 @@
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import FileResponse, StreamingResponse
+from sqlalchemy.orm import Session
+
+from ..config import AUDIO_EXTS
+from ..db import get_db
+from ..editor import media_cache
+from ..models import MediaAsset
+from .helpers import error, is_inside
+from .routes_artifacts import _open_shared
+from .routes_projects import get_project_or_404
+
+router = APIRouter(prefix="/api/projects/{project_id}", tags=["media-cache"])
+
+CONTENT_TYPES = {
+    ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+    ".mkv": "video/x-matroska", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".aac": "audio/aac",
+    ".flac": "audio/flac", ".ogg": "audio/ogg",
+}
+
+
+def _asset_or_404(db: Session, project, asset_id: str) -> tuple[MediaAsset, Path]:
+    asset = db.get(MediaAsset, asset_id)
+    if asset is None or asset.project_id != project.id:
+        raise error(404, "not_found", f"media asset {asset_id} not found in this project")
+    input_dir = (Path(project.root_path) / "INPUT").resolve()
+    path = Path(asset.managed_path).resolve()
+    if not is_inside(path, input_dir) or not path.is_file():
+        raise error(404, "file_missing", "media file missing on disk")
+    return asset, path
+
+
+def _resolve_music(project, filename: str) -> Path:
+    name = (filename or "").strip()
+    if not name or Path(name).name != name or name.startswith(".") or "/" in name or "\\" in name:
+        raise error(400, "bad_filename", "invalid music filename")
+    if Path(name).suffix.lower() not in AUDIO_EXTS:
+        raise error(415, "unsupported_type", "not an audio file")
+    music_dir = (Path(project.root_path) / "AUDIO" / "music").resolve()
+    path = (music_dir / name).resolve()
+    if not is_inside(path, music_dir) or not path.is_file():
+        raise error(404, "not_found", f"music file not found: {name}")
+    return path
+
+
+def _stream(path: Path, request: Request) -> StreamingResponse:
+    size = path.stat().st_size
+    content_type = CONTENT_TYPES.get(path.suffix.lower(), "application/octet-stream")
+    start, end, status = 0, size - 1, 200
+    range_header = request.headers.get("range")
+    if range_header:
+        try:
+            unit, rng = range_header.split("=", 1)
+            if unit.strip() == "bytes":
+                first, last = rng.split("-", 1)
+                if first:
+                    start = int(first)
+                    end = int(last) if last else size - 1
+                elif last:
+                    start = max(0, size - int(last))
+                end = min(end, size - 1)
+                if start > end or start >= size:
+                    raise ValueError
+                status = 206
+        except ValueError:
+            raise error(416, "bad_range", "unsatisfiable range header")
+
+    def iter_file():
+        with _open_shared(path) as fh:
+            fh.seek(start)
+            remaining = end - start + 1
+            while remaining > 0:
+                chunk = fh.read(min(1024 * 512, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(end - start + 1),
+        "Content-Type": content_type,
+    }
+    if status == 206:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    return StreamingResponse(iter_file(), status_code=status, headers=headers)
+
+
+@router.get("/media/{asset_id}/thumb")
+def media_thumb(project_id: str, asset_id: str, t: float = Query(default=0.5, ge=0), db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    _, path = _asset_or_404(db, project, asset_id)
+    try:
+        thumb = media_cache.ensure_thumb(asset_id, path, t)
+    except Exception as exc:  # noqa: BLE001
+        raise error(500, "thumb_failed", str(exc))
+    return FileResponse(thumb, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=3600"})
+
+
+@router.get("/media/{asset_id}/waveform")
+def media_waveform(project_id: str, asset_id: str, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    _, path = _asset_or_404(db, project, asset_id)
+    try:
+        return media_cache.ensure_waveform(asset_id, path)
+    except Exception as exc:  # noqa: BLE001
+        raise error(500, "waveform_failed", str(exc))
+
+
+@router.get("/media/{asset_id}/stream")
+def media_stream(project_id: str, asset_id: str, request: Request, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    _, path = _asset_or_404(db, project, asset_id)
+    return _stream(path, request)
+
+
+@router.get("/media/{asset_id}/proxy")
+def media_proxy(project_id: str, asset_id: str, request: Request, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    _, path = _asset_or_404(db, project, asset_id)
+    try:
+        proxy = media_cache.ensure_proxy(asset_id, path)
+    except Exception as exc:  # noqa: BLE001
+        raise error(500, "proxy_failed", str(exc))
+    return _stream(proxy, request)
+
+
+@router.get("/music")
+def list_music(project_id: str, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    music_dir = Path(project.root_path) / "AUDIO" / "music"
+    files = []
+    if music_dir.is_dir():
+        for p in sorted(music_dir.iterdir()):
+            if p.is_file() and p.suffix.lower() in AUDIO_EXTS:
+                files.append({"file": p.name, "size_bytes": p.stat().st_size})
+    return {"files": files}
+
+
+@router.get("/music/{filename}/stream")
+def music_stream(project_id: str, filename: str, request: Request, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    return _stream(_resolve_music(project, filename), request)
+
+
+@router.get("/music/{filename}/waveform")
+def music_waveform(project_id: str, filename: str, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    path = _resolve_music(project, filename)
+    try:
+        return media_cache.ensure_waveform(f"music-{filename}", path)
+    except Exception as exc:  # noqa: BLE001
+        raise error(500, "waveform_failed", str(exc))
