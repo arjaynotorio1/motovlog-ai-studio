@@ -56,8 +56,11 @@ def recover_on_startup() -> dict:
     return {"interrupted": recovered}
 
 
-def pending_counts() -> dict:
-    with SessionLocal() as db:
+def pending_counts(db=None) -> dict:
+    own = db is None
+    if own:
+        db = SessionLocal()
+    try:
         scheduled = db.scalars(
             select(PublishJob).where(PublishJob.status == "scheduled")
         ).all()
@@ -74,6 +77,9 @@ def pending_counts() -> dict:
             "publish_failed": len(failed),
             "publish_overdue": len(overdue),
         }
+    finally:
+        if own:
+            db.close()
 
 
 def _parse(ts: str) -> datetime:

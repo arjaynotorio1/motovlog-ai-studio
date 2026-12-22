@@ -48,6 +48,64 @@ function RobotIcon() {
   )
 }
 
+function RoleIcon({ name }: { name: string }) {
+  const p = {
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.5,
+    width: 16,
+    height: 16,
+    viewBox: '0 0 20 20',
+    'aria-hidden': true as const,
+  }
+  switch (name) {
+    case 'Vision':
+      return (
+        <svg {...p}>
+          <path d="M1.8 10S5 4.8 10 4.8 18.2 10 18.2 10 15 15.2 10 15.2 1.8 10 1.8 10Z" />
+          <circle cx="10" cy="10" r="2.4" />
+        </svg>
+      )
+    case 'Story':
+      return (
+        <svg {...p}>
+          <path d="M4 3.5h8.5A2.5 2.5 0 0 1 15 6v10.5H6.5A2.5 2.5 0 0 1 4 14V3.5Z" />
+          <path d="M4 14a2.5 2.5 0 0 1 2.5-2.5H15" />
+        </svg>
+      )
+    case 'Audio':
+      return (
+        <svg {...p}>
+          <path d="M8 14.5V5l7-1.5v9" />
+          <circle cx="6" cy="14.5" r="2" />
+          <circle cx="13" cy="12.5" r="2" />
+        </svg>
+      )
+    case 'Color':
+      return (
+        <svg {...p}>
+          <path d="M10 2.8S4.2 9 4.2 12.6a5.8 5.8 0 0 0 11.6 0C15.8 9 10 2.8 10 2.8Z" />
+        </svg>
+      )
+    case 'Editor':
+      return (
+        <svg {...p}>
+          <rect x="2.5" y="4.5" width="15" height="11" rx="2" />
+          <path d="M2.5 8h15M7 4.5L5.5 8M12 4.5L10.5 8" />
+        </svg>
+      )
+    case 'QC':
+      return (
+        <svg {...p}>
+          <circle cx="10" cy="10" r="7.2" />
+          <path d="M6.8 10.2l2.1 2.2 4.3-4.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      )
+    default:
+      return null
+  }
+}
+
 export default function AgentBox({
   projectId,
   activeJob,
@@ -170,7 +228,8 @@ export default function AgentBox({
         <div className="agent-roles">
           {PLANNED_ROLES.map((r) => (
             <span key={r.name} className="agent-role" title={r.note}>
-              {r.name}
+              <RoleIcon name={r.name} />
+              <em>{r.name}</em>
             </span>
           ))}
         </div>

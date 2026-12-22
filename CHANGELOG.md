@@ -1,5 +1,42 @@
 # Changelog
 
+## 2026-12-22 — AI-VID PDF visual alignment (following the real PDF pages) + pool fix
+
+**Context:** the earlier Phases B–F followed the PDF's *text* (extracted via pypdf) and the PNG mockup, but never its rendered visuals. After rendering the 7 PDF pages and reviewing them, the following gaps were closed.
+
+**Shell (PDF p1/p3)**
+- Sidebar now mirrors the PDF groups: MAIN (Dashboard, Projects, Footage Library, Timelines, Renders, Approvals), AGENTS (Agent Activity, Agent Logs), MANAGE (Assets / Templates, Publishing, Settings), SYSTEM (System Health); new bottom **System Status** block (real online/jobs/publishing; telemetry marked unavailable).
+- Toolbar shows real **AI Provider** and **Model** pills from the configured providers list.
+
+**Project workspace (PDF p2 + p1 mockup)**
+- Project header is now the PDF hero bar (title + chips + state chip + count/platform/runtime line + Request changes / Approve).
+- Left card is the stacked **Production details** layout (STATUS / PIPELINE / SOURCE FOOTAGE / RUNTIME TARGET / OUTPUTS / LATEST OUTPUT / LAST UPDATED / FOLDER, label-over-value with dividers).
+- New **Timeline / edit decision preview** card: horizontal strip of real source clips with an explicit note that no timeline editor exists in this build.
+
+**Projects (PDF p3)**
+- 3-column card grid with media previews: real first-frame canvas grabs of the latest final render (`VideoThumb`), clip-collage tiles when no render exists, or "No footage yet"; name + state dot + "state / N clips" + Updated; search matches clip filenames; filter over derived states (Draft · In review · Approved · Changes requested).
+
+**New real aggregate pages (PDF p4 targets, client-side over existing per-project APIs — no global API exists)**
+- **Renders** (`/renders`): Production jobs — Queued/Running/Completed stat cards, job table, latest job's real pipeline stages.
+- **Approvals** (`/approvals`): Review & approval queue — preview frame, state chip, review notes, Request changes / Approve (real approval API).
+- **Footage Library** (`/footage`): all clips across projects with real probe metadata.
+- **Agent Activity** (`/agent-activity`) and **Agent Logs** (`/agent-logs`): real job runs and per-job log viewer.
+- **Publishing** (`/publishing`): aggregated publish requests with per-platform state.
+- **Timelines** and **Assets / Templates**: truthful "not implemented in this build" pages (no fake editors).
+
+**Settings (PDF p6)**
+- Two-column target layout: Application settings subcards (Appearance / Workspace / Local AI / Production / Security), compact AI-provider state rows (Active / Key stored · disabled / Not configured + n8n row), System monitor (Unavailable rows), then the full provider configuration forms below.
+
+**Agent Box (PDF p5)**
+- Specialist roles render as icon tiles (Vision, Story, Audio, Color, Editor, QC) still clearly marked as planned.
+
+**Fixed**
+- SQLite connection pool exhaustion under aggregate-page bursts (`QueuePool limit of size 5 overflow 10 reached`): pool raised to 20+40, `scheduler.pending_counts` reuses the request session so `/api/health` no longer opens a second connection per request. Verified: 42 concurrent requests → all 200 in 0.45 s.
+
+**Verified**
+- `pytest backend/tests` → **54 passed**; `npm run build` → clean.
+- Screenshots re-captured at 1920×1080 (CDP-driven with real wait time) in `external_docs/screenshots-ai-vid/` (`workspace-cdp.png`, `projects-cdp.png`, `approvals-cdp.png`, `renders.png`, `settings.png`, `footage.png`).
+
 ## 2026-12-22 — Providers: DeepSeek + OpenCode Console; per-chat provider selector in Agent Box
 
 **Added**

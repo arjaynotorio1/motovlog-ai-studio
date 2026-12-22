@@ -19,7 +19,7 @@ def health(db: Session = Depends(get_db)):
     except Exception:
         db_ok = False
     try:
-        publish = scheduler.pending_counts()
+        publish = scheduler.pending_counts(db)
     except Exception:
         publish = {"publish_scheduled": 0, "publish_failed": 0, "publish_overdue": 0}
     try:

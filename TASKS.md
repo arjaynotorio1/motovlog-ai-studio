@@ -145,6 +145,18 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 - [x] Phase F: polish & regression — loading/error states (projects + workspace), a11y (aria-current, aria-expanded, video label, aria-live chat, focus-visible rings, reduced motion), narrow-width checks at 1366×768 and 1180×800; `npm run build` clean, 53/53 pytest, 35/35 lifecycle suite
 - [ ] Optional follow-ups: client-side global views (Production Jobs / Review / Publishing Schedule), hardware telemetry endpoint, AI Studio page, real YouTube OAuth posting
 
+## AI-VID PDF visual alignment ✅ COMPLETE (2026-12-22)
+
+- [x] Rendered and reviewed all 7 PDF pages; closed visual gaps vs the rendered design (earlier phases followed the text + PNG mockup only)
+- [x] Sidebar groups per PDF (MAIN/AGENTS/MANAGE/SYSTEM) + System Status block; toolbar AI Provider / Model pills
+- [x] Workspace hero bar, stacked Production details card, Timeline/edit-decision clip-strip card
+- [x] Projects 3-col cards with real first-frame previews (VideoThumb canvas), derived states, clip counts, dots
+- [x] Aggregate pages: Renders (Production jobs), Approvals (Review & approval), Footage Library, Agent Activity, Agent Logs, Publishing; planned-state pages for Timelines and Assets / Templates
+- [x] Settings per PDF p6 (application settings subcards, provider summary rows, system monitor) + config forms retained
+- [x] Agent Box specialist icon tiles (planned)
+- [x] Fixed SQLite pool exhaustion (`QueuePool limit reached`) exposed by aggregate bursts: pool 20+40, health reuses request session; 42 concurrent reqs all 200
+- [x] Verified: 54/54 backend tests, clean build, 1920×1080 CDP screenshots
+
 ## Standing chores
 
 - [x] `CHANGELOG.md` maintained per milestone (M0–M9 + AI-VID redesign)

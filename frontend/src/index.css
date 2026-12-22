@@ -1033,3 +1033,145 @@ input[type='file']:focus-visible {
   .ws-header { gap: var(--space-2); }
   .ws-actions { padding-top: 0; }
 }
+
+/* ---------------------------------------------------------------------------
+   AI-VID PDF alignment: shell nav, workspace hero/details, strip, cards,
+   aggregates, settings, specialist tiles
+--------------------------------------------------------------------------- */
+
+.chip-amber { background: rgba(224, 168, 58, 0.12); border-color: rgba(224, 168, 58, 0.5); color: var(--warn); }
+
+.toolbar-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: var(--panel2);
+  border: 1px solid var(--border);
+  font-size: var(--font-xs);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+/* Sidebar status block (real values only; telemetry marked unavailable) */
+.sidebar-status {
+  border-top: 1px solid var(--border);
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sidebar-status-head { display: flex; align-items: center; gap: 6px; font-size: var(--font-xs); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.sidebar-status-state { font-weight: 600; color: var(--text); text-transform: none; letter-spacing: 0; }
+.sidebar-status-row { display: flex; justify-content: space-between; gap: 8px; font-size: var(--font-xs); color: var(--muted); }
+.shell-collapsed .sidebar-status { display: none; }
+
+/* Workspace hero bar (PDF target 02) */
+.ws-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: var(--space-4) var(--space-4);
+  margin: 0 0 var(--space-4);
+}
+.ws-hero-main { min-width: 0; }
+.ws-hero-sub { margin: 6px 0 0; font-size: var(--font-sm); color: var(--muted); }
+.ws-hero .ws-actions { padding-top: 0; }
+
+/* Production details stacked card (PDF target 02) */
+.details-sub { margin: 0 0 10px; }
+.details-list { display: flex; flex-direction: column; }
+.details-item { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.details-item:last-child { border-bottom: 0; padding-bottom: 0; }
+.details-label { font-size: 10px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); }
+.details-value { font-size: var(--font-md); font-weight: 600; }
+.details-path { font-weight: 400; overflow-wrap: anywhere; }
+
+/* Timeline / clip strip (PDF target 02) */
+.clip-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+.clip-strip-tile { flex: 0 0 132px; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 6px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.clip-strip-name { font-size: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Projects page cards with media preview (PDF target 03) */
+.project-card2 { padding: 0; gap: 0; overflow: hidden; }
+.pc-media { height: 120px; background: #0b0c11; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.pc-thumb { width: 100%; height: 100%; object-fit: cover; display: block; background: #000; }
+.pc-collage { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 6px; width: 100%; height: 100%; }
+.pc-collage-tile { background: linear-gradient(135deg, #1d1f2e, #12131c); border: 1px solid var(--border); border-radius: 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--muted); min-width: 0; padding: 4px; }
+.pc-collage-tile em { font-style: normal; font-size: 9px; color: #fff; background: rgba(0, 0, 0, 0.55); padding: 0 3px; border-radius: 3px; }
+.pc-collage-tile b { font-weight: 500; font-size: 8px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-media-empty { color: var(--muted); font-size: var(--font-xs); }
+.pc-body { padding: 12px 14px 12px; display: flex; flex-direction: column; gap: 6px; }
+.pc-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
+.pc-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; display: inline-block; margin-top: 5px; }
+.pc-dot.tone-green { background: var(--ok); box-shadow: 0 0 6px rgba(63, 185, 111, 0.5); }
+.pc-dot.tone-amber { background: var(--warn); box-shadow: 0 0 6px rgba(224, 168, 58, 0.5); }
+.pc-dot.tone-red { background: var(--bad); box-shadow: 0 0 6px rgba(224, 90, 90, 0.5); }
+.pc-dot.tone-purple { background: var(--accent); box-shadow: 0 0 6px rgba(139, 92, 246, 0.5); }
+.pc-dot.tone-gray { background: var(--muted); }
+.state-inline { display: inline-flex; align-items: center; gap: 6px; }
+.state-inline .pc-dot { margin-top: 0; }
+
+/* Production jobs stats (PDF target 04) */
+.job-stat-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px; }
+.job-stat { position: relative; background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.job-stat-label { font-size: 10px; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); }
+.job-stat-value { font-size: 24px; font-weight: 800; line-height: 1.1; }
+.job-stat-dot { position: absolute; right: 10px; top: 14px; margin-top: 0; }
+
+/* Activity rows / logs */
+.activity-list { display: flex; flex-direction: column; gap: 6px; }
+.activity-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: 8px; background: var(--panel2); border: 1px solid var(--border); width: 100%; text-align: left; color: var(--text); font-size: var(--font-md); }
+.activity-select { cursor: pointer; }
+.activity-select:hover { border-color: var(--accent); }
+.activity-select.active { border-color: var(--accent-border); background: var(--accent-dim); }
+.activity-time { flex: 0 0 74px; padding-top: 2px; }
+.activity-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.activity-title { font-weight: 600; }
+.activity-project { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.log-tall { max-height: 520px; min-height: 200px; }
+
+/* Approvals review cards */
+.review-item { display: flex; gap: var(--space-4); align-items: flex-start; margin-bottom: var(--space-3); }
+.review-item-media { flex: 0 0 180px; height: 140px; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: #07070b; }
+.review-thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
+.review-item-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.review-item-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; }
+.review-item-title { font-size: var(--font-lg); }
+.review-notes { width: 100%; max-width: 520px; }
+
+/* Settings: application settings subcards (PDF target 06) */
+.set-group { margin-top: 12px; }
+.set-group-label { font-size: 10px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; }
+.set-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.set-item { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.set-item-label { font-size: var(--font-xs); color: var(--muted); }
+.set-item-value { font-size: var(--font-md); font-weight: 600; overflow-wrap: anywhere; }
+
+/* Settings: provider summary rows */
+.prov-list { display: flex; flex-direction: column; gap: 6px; }
+.prov-row { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel2); color: var(--text); text-decoration: none; font-size: var(--font-md); }
+a.prov-row:hover { border-color: var(--accent); }
+.prov-row-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
+.prov-row-name { font-weight: 600; }
+.prov-row-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prov-row-state { font-size: var(--font-xs); font-weight: 600; white-space: nowrap; }
+.st-ok { color: var(--ok); }
+.st-warn { color: var(--warn); }
+.st-muted { color: var(--muted); }
+
+/* Agent Box specialist tiles (planned) */
+.agent-role { display: flex; flex-direction: column; align-items: center; gap: 3px; width: 46px; padding: 6px 2px; border-radius: 7px; background: var(--panel2); border: 1px dashed var(--border); color: var(--muted); cursor: default; }
+.agent-role em { font-style: normal; font-size: 8.5px; line-height: 1; }
+
+/* PDF target 03: 3-column project grid with media previews */
+.project-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 1500px) { .project-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 860px) { .project-grid { grid-template-columns: 1fr; } }
+canvas.pc-thumb, canvas.review-thumb { width: 100%; height: 100%; object-fit: cover; display: block; background: #07070b; }

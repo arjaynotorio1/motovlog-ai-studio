@@ -1,46 +1,34 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
-import type { Project } from '../api'
-
-const PLATFORM_LABELS: Record<string, string> = {
-  instagram_reels: 'Instagram Reels',
-  youtube_shorts: 'YouTube Shorts',
-  tiktok: 'TikTok',
-  youtube: 'YouTube',
-}
-
-const STATUS_LABELS: Record<string, string> = {
-  ready: 'Ready',
-  creating: 'Creating',
-  error: 'Error',
-}
-
-function statusBadge(status: string): string {
-  if (status === 'ready') return 'succeeded'
-  if (status === 'error') return 'failed'
-  return 'running'
-}
-
-function platformLabel(platform: string): string {
-  return PLATFORM_LABELS[platform] ?? platform
-}
-
-function formatUpdated(iso: string): string {
-  try {
-    const d = new Date(iso)
-    return d.toLocaleDateString(undefined, { month: 'short', day: '2-digit', year: 'numeric' })
-  } catch {
-    return iso
-  }
-}
+import VideoThumb from '../components/VideoThumb'
+import {
+  deriveProductionState,
+  fmtDate,
+  latestFinal,
+  loadProjectBundles,
+  platformLabel,
+} from '../lib/aggregate'
+import type { ProjectBundle } from '../lib/aggregate'
 
 type SortKey = 'updated' | 'name'
 type ViewMode = 'grid' | 'list'
 
+function matchQuery(b: ProjectBundle, q: string): boolean {
+  if (!q) return true
+  const hay = [
+    b.project.name,
+    b.project.slug,
+    b.project.platform,
+    ...b.media.map((m) => m.filename),
+  ]
+    .join(' ')
+    .toLowerCase()
+  return hay.includes(q)
+}
+
 export default function ProjectsPage() {
-  const [projects, setProjects] = useState<Project[]>([])
-  const [loaded, setLoaded] = useState(false)
+  const [bundles, setBundles] = useState<ProjectBundle[] | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [showCreate, setShowCreate] = useState(false)
@@ -49,25 +37,22 @@ export default function ProjectsPage() {
   const [duration, setDuration] = useState(45)
 
   const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState('all')
+  const [stateFilter, setStateFilter] = useState('all')
   const [sortKey, setSortKey] = useState<SortKey>('updated')
   const [view, setView] = useState<ViewMode>('grid')
 
-  async function refresh() {
+  const refresh = useCallback(async () => {
     try {
-      const body = await api.listProjects()
-      setProjects(body.projects)
+      setBundles(await loadProjectBundles())
       setError('')
     } catch (e: any) {
       setError(e.message)
-    } finally {
-      setLoaded(true)
     }
-  }
+  }, [])
 
   useEffect(() => {
     refresh()
-  }, [])
+  }, [refresh])
 
   async function create(e: React.FormEvent) {
     e.preventDefault()
@@ -85,29 +70,27 @@ export default function ProjectsPage() {
     }
   }
 
-  const statuses = useMemo(() => {
+  const derivedStates = useMemo(() => {
     const set = new Set<string>()
-    projects.forEach((p) => set.add(p.status))
+    for (const b of bundles ?? []) set.add(deriveProductionState(b).label)
     return Array.from(set)
-  }, [projects])
+  }, [bundles])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    let rows = projects
-    if (q) {
-      rows = rows.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.slug.toLowerCase().includes(q) ||
-          p.platform.toLowerCase().includes(q),
-      )
+    let rows = (bundles ?? []).filter((b) => matchQuery(b, q))
+    if (stateFilter !== 'all') {
+      rows = rows.filter((b) => deriveProductionState(b).label === stateFilter)
     }
-    if (statusFilter !== 'all') rows = rows.filter((p) => p.status === statusFilter)
     rows = [...rows].sort((a, b) =>
-      sortKey === 'name' ? a.name.localeCompare(b.name) : b.updated_at.localeCompare(a.updated_at),
+      sortKey === 'name'
+        ? a.project.name.localeCompare(b.project.name)
+        : b.project.updated_at.localeCompare(a.project.updated_at),
     )
     return rows
-  }, [projects, search, statusFilter, sortKey])
+  }, [bundles, search, stateFilter, sortKey])
+
+  const total = bundles?.length ?? 0
 
   return (
     <div className="projects-page">
@@ -165,21 +148,25 @@ export default function ProjectsPage() {
         </form>
       )}
 
-      {projects.length > 0 && (
+      {bundles !== null && total > 0 && (
         <div className="filter-bar">
           <input
             className="search-input"
             type="search"
-            placeholder="Search projects…"
-            aria-label="Search projects"
+            placeholder="Search projects and clips…"
+            aria-label="Search projects and clips"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
-          <select aria-label="Filter by status" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+          <select
+            aria-label="Filter by state"
+            value={stateFilter}
+            onChange={(e) => setStateFilter(e.target.value)}
+          >
             <option value="all">All status</option>
-            {statuses.map((s) => (
+            {derivedStates.map((s) => (
               <option key={s} value={s}>
-                {STATUS_LABELS[s] ?? s}
+                {s}
               </option>
             ))}
           </select>
@@ -204,16 +191,16 @@ export default function ProjectsPage() {
             </button>
           </span>
           <span className="muted small filter-count">
-            {filtered.length} of {projects.length}
+            {filtered.length} of {total}
           </span>
         </div>
       )}
 
-      {!loaded ? (
+      {bundles === null ? (
         <div className="empty-state">
           <p className="muted">Loading projects…</p>
         </div>
-      ) : error && projects.length === 0 ? null : projects.length === 0 ? (
+      ) : error && total === 0 ? null : total === 0 ? (
         <div className="empty-state">
           <p>No projects yet.</p>
           <p className="muted">Create your first production to start importing footage.</p>
@@ -221,27 +208,56 @@ export default function ProjectsPage() {
       ) : filtered.length === 0 ? (
         <div className="empty-state">
           <p>No projects match your filters.</p>
-          <p className="muted">Clear the search or status filter to see all {projects.length} productions.</p>
+          <p className="muted">Clear the search or status filter to see all {total} productions.</p>
         </div>
       ) : view === 'grid' ? (
         <div className="grid project-grid">
-          {filtered.map((p) => (
-            <Link key={p.id} to={`/projects/${p.id}`} className="project-card2">
-              <div className="project-card-head">
-                <span className="project-card-name">{p.name}</span>
-                <span className={`badge badge-${statusBadge(p.status)}`}>{STATUS_LABELS[p.status] ?? p.status}</span>
-              </div>
-              <div className="project-card-meta muted">
-                {platformLabel(p.platform)} · {p.duration_s}s target
-              </div>
-              <div className="project-card-foot muted small">
-                <span>Updated {formatUpdated(p.updated_at)}</span>
-                <span className="mono path" title={p.root_path}>
-                  {p.slug}
-                </span>
-              </div>
-            </Link>
-          ))}
+          {filtered.map((b) => {
+            const state = deriveProductionState(b)
+            const final = latestFinal(b.artifacts)
+            return (
+              <Link key={b.project.id} to={`/projects/${b.project.id}`} className="project-card2">
+                <div className="pc-media">
+                  {final ? (
+                    <VideoThumb
+                      className="pc-thumb"
+                      src={`/api/artifacts/${final.id}/preview`}
+                    />
+                  ) : b.media.length > 0 ? (
+                    <div className="pc-collage" aria-hidden="true">
+                      {b.media.slice(0, 3).map((m) => (
+                        <span key={m.id} className="pc-collage-tile">
+                          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5">
+                            <rect x="3" y="5" width="18" height="14" rx="2" />
+                            <path d="M3 9h18M8 5l-2 4M13 5l-2 4M18 5l-2 4" />
+                          </svg>
+                          <em>{m.probe ? `${Number(m.probe.duration).toFixed(0)}s` : ''}</em>
+                          <b>{m.filename}</b>
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="pc-media-empty">No footage yet</div>
+                  )}
+                </div>
+                <div className="pc-body">
+                  <div className="pc-title-row">
+                    <span className="project-card-name">{b.project.name}</span>
+                    <span className={`pc-dot tone-${state.tone}`} title={state.label} />
+                  </div>
+                  <div className="project-card-meta muted">
+                    {state.label} / {b.media.length} clip{b.media.length === 1 ? '' : 's'}
+                  </div>
+                  <div className="project-card-foot muted small">
+                    <span>Updated {fmtDate(b.project.updated_at)}</span>
+                    <span className="mono path" title={b.project.root_path}>
+                      {b.project.slug}
+                    </span>
+                  </div>
+                </div>
+              </Link>
+            )
+          })}
         </div>
       ) : (
         <div className="panel-table">
@@ -252,26 +268,33 @@ export default function ProjectsPage() {
                 <th>Platform</th>
                 <th>Target</th>
                 <th>Status</th>
+                <th>Clips</th>
                 <th>Updated</th>
               </tr>
             </thead>
             <tbody>
-              {filtered.map((p) => (
-                <tr key={p.id}>
-                  <td>
-                    <Link to={`/projects/${p.id}`} className="inline-link">
-                      {p.name}
-                    </Link>
-                    <div className="muted small mono">{p.slug}</div>
-                  </td>
-                  <td>{platformLabel(p.platform)}</td>
-                  <td>{p.duration_s}s</td>
-                  <td>
-                    <span className={`badge badge-${statusBadge(p.status)}`}>{STATUS_LABELS[p.status] ?? p.status}</span>
-                  </td>
-                  <td>{formatUpdated(p.updated_at)}</td>
-                </tr>
-              ))}
+              {filtered.map((b) => {
+                const state = deriveProductionState(b)
+                return (
+                  <tr key={b.project.id}>
+                    <td>
+                      <Link to={`/projects/${b.project.id}`} className="inline-link">
+                        {b.project.name}
+                      </Link>
+                      <div className="muted small mono">{b.project.slug}</div>
+                    </td>
+                    <td>{platformLabel(b.project.platform)}</td>
+                    <td>{b.project.duration_s}s</td>
+                    <td>
+                      <span className="state-inline">
+                        <span className={`pc-dot tone-${state.tone}`} /> {state.label}
+                      </span>
+                    </td>
+                    <td>{b.media.length}</td>
+                    <td>{fmtDate(b.project.updated_at)}</td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         </div>

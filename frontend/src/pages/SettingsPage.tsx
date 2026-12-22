@@ -110,12 +110,45 @@ export default function SettingsPage() {
 
   const activeProvider = providers.find((p) => p.enabled && p.api_key_set) ?? null
 
+  const settingGroups: { label: string; items: { label: string; value: string }[] }[] = [
+    {
+      label: 'Appearance',
+      items: [
+        { label: 'Theme', value: 'Dark cinematic' },
+        { label: 'Accent', value: 'Purple' },
+      ],
+    },
+    {
+      label: 'Workspace',
+      items: [
+        { label: 'Studio name', value: 'AI-VID Production Suite' },
+        { label: 'Default export', value: '9:16 vertical (current pipeline)' },
+      ],
+    },
+    {
+      label: 'Local AI',
+      items: [
+        { label: 'Provider', value: activeProvider ? activeProvider.display : 'Not configured' },
+        { label: 'Model', value: activeProvider ? activeProvider.model : '—' },
+      ],
+    },
+    {
+      label: 'Production',
+      items: [
+        { label: 'Approval mode', value: 'Review before final export' },
+        { label: 'Original media', value: 'Read-only to agents' },
+      ],
+    },
+  ]
+
   return (
     <div>
       <div className="page-head">
         <div>
-          <h1>Settings</h1>
-          <p className="page-sub muted">Application preferences and AI provider configuration supported by this build.</p>
+          <h1>Settings &amp; system health</h1>
+          <p className="page-sub muted">
+            Preferences supported by the current app. Configured, available, and active provider states are distinguished.
+          </p>
         </div>
       </div>
 
@@ -125,64 +158,112 @@ export default function SettingsPage() {
       <div className="ws-two settings-top">
         <section className="panel">
           <div className="panel-head">
-            <span className="panel-title">Application</span>
+            <span className="panel-title">Application settings</span>
           </div>
-          <div className="kv-list">
-            <div className="kv-row">
-              <span className="kv-key">Product</span>
-              <span className="kv-val">AI-VID Production Suite</span>
+          <p className="muted small" style={{ marginTop: 0 }}>
+            Preferences supported by the current app
+          </p>
+          {settingGroups.map((g) => (
+            <div key={g.label} className="set-group">
+              <div className="set-group-label">{g.label}</div>
+              <div className="set-grid">
+                {g.items.map((it) => (
+                  <div key={it.label} className="set-item">
+                    <span className="set-item-label">{it.label}</span>
+                    <span className="set-item-value">{it.value}</span>
+                  </div>
+                ))}
+              </div>
             </div>
-            <div className="kv-row">
-              <span className="kv-key">Appearance</span>
-              <span className="kv-val">Dark cinematic (fixed)</span>
-            </div>
-            <div className="kv-row">
-              <span className="kv-key">Approval mode</span>
-              <span className="kv-val">Review before final export</span>
-            </div>
-            <div className="kv-row">
-              <span className="kv-key">Original media</span>
-              <span className="kv-val">Read-only (INPUT/ and REFERENCES/ guarded)</span>
-            </div>
-            <div className="kv-row">
-              <span className="kv-key">Timezone</span>
-              <span className="kv-val">{health?.timezone ?? '—'}</span>
-            </div>
-            <div className="kv-row">
-              <span className="kv-key">Publishing (n8n)</span>
-              <span className="kv-val">
-                {health?.n8n_webhook_configured ? 'enabled for this session' : 'opt-in — currently off'}
-              </span>
+          ))}
+          <div className="set-group">
+            <div className="set-group-label">Security</div>
+            <div className="set-grid">
+              <div className="set-item">
+                <span className="set-item-label">Secret storage</span>
+                <span className="set-item-value mono small">{secretBackend || '…'}</span>
+              </div>
+              <div className="set-item">
+                <span className="set-item-label">Timezone</span>
+                <span className="set-item-value">{health?.timezone ?? '—'}</span>
+              </div>
             </div>
           </div>
         </section>
 
-        <section className="panel">
-          <div className="panel-head">
-            <span className="panel-title">Secret storage</span>
-          </div>
-          <div className="kv-list">
-            <div className="kv-row">
-              <span className="kv-key">Backend</span>
-              <span className="kv-val mono small">{secretBackend || '…'}</span>
+        <div className="ws-col">
+          <section className="panel">
+            <div className="panel-head">
+              <span className="panel-title">AI providers</span>
             </div>
-            <div className="kv-row">
-              <span className="kv-key">Director chat uses</span>
-              <span className="kv-val">
-                {activeProvider ? `${activeProvider.display} · ${activeProvider.model}` : 'no enabled provider with a key'}
-              </span>
+            <p className="muted small" style={{ marginTop: 0 }}>
+              Connection state comes from real provider health checks
+            </p>
+            <div className="prov-list">
+              {providers.map((p) => {
+                const on = p.enabled && p.api_key_set
+                const state = on ? 'Active' : p.api_key_set ? 'Key stored · disabled' : 'Not configured'
+                return (
+                  <a
+                    key={p.id}
+                    href={`#prov-${p.id}`}
+                    className="prov-row"
+                    title="Jump to configuration"
+                  >
+                    <span className={`dot ${on ? 'dot-ok' : ''}`} />
+                    <span className="prov-row-main">
+                      <span className="prov-row-name">{p.display}</span>
+                      <span className="prov-row-sub muted small">
+                        {p.protocol === 'anthropic' ? 'Anthropic Messages protocol' : 'OpenAI-compatible'}
+                      </span>
+                    </span>
+                    <span className={`prov-row-state ${on ? 'st-ok' : 'st-muted'}`}>{state}</span>
+                  </a>
+                )
+              })}
+              <div className="prov-row">
+                <span className={`dot ${health?.n8n_webhook_configured ? 'dot-ok' : ''}`} />
+                <span className="prov-row-main">
+                  <span className="prov-row-name">n8n publishing</span>
+                  <span className="prov-row-sub muted small">Opt-in workflow integration</span>
+                </span>
+                <span className={`prov-row-state ${health?.n8n_webhook_configured ? 'st-warn' : 'st-muted'}`}>
+                  {health?.n8n_webhook_configured ? 'Stub workflow enabled' : 'Not configured'}
+                </span>
+              </div>
             </div>
-          </div>
-          <p className="muted small" style={{ marginTop: 10 }}>
-            Keys live only in the OS credential store. They are never sent to the browser, never logged, and never
-            written to disk by this app.
-          </p>
-        </section>
+          </section>
+
+          <section className="panel">
+            <div className="panel-head">
+              <span className="panel-title">System monitor</span>
+            </div>
+            <p className="muted small" style={{ marginTop: 0 }}>
+              Read actual local resource and service telemetry
+            </p>
+            <div className="health-list">
+              {['GPU utilization', 'RAM usage', 'VRAM usage', 'CPU utilization'].map((label) => (
+                <div key={label} className="health-row">
+                  <span>{label}</span>
+                  <span className="chip" title="No telemetry endpoint exists in this build">
+                    Unavailable
+                  </span>
+                </div>
+              ))}
+            </div>
+            <p className="muted small" style={{ marginTop: 8 }}>
+              No resource telemetry endpoint exists in this build — values are not estimated or hard-coded.
+            </p>
+          </section>
+        </div>
       </div>
 
       <div className="section-head">
-        <h2>AI providers</h2>
-        <p className="page-sub muted">Connection state comes from real provider checks — press Test to verify reachability.</p>
+        <h2>Provider configuration</h2>
+        <p className="page-sub muted">
+          Edit endpoints, models, and keys. Keys live only in the OS credential store — never sent to the browser,
+          never logged, never written to disk by this app.
+        </p>
       </div>
 
       {providers.map((p) => {
@@ -190,7 +271,7 @@ export default function SettingsPage() {
         const r = results[p.id]
         const reachable = r && 'ok' in r ? (r.ok ? 'reachable' : 'unreachable') : 'untested'
         return (
-          <section key={p.id} className="panel provider-card">
+          <section key={p.id} id={`prov-${p.id}`} className="panel provider-card">
             <div className="provider-head">
               <div className="provider-head-main">
                 <span className="provider-name">{p.display}</span>

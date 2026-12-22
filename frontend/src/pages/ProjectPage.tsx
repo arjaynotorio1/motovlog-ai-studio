@@ -324,6 +324,18 @@ export default function ProjectPage() {
 
   const totalFootageBytes = assets.reduce((sum, a) => sum + (a.size_bytes || 0), 0)
 
+  const productionState: { label: string; tone: 'green' | 'amber' | 'red' | 'purple' | 'gray' } = latestFinal
+    ? latestApproval?.decision === 'approved'
+      ? { label: 'Approved', tone: 'green' }
+      : latestApproval?.decision === 'rejected'
+        ? { label: 'Changes requested', tone: 'red' }
+        : { label: 'In review', tone: 'amber' }
+    : project.status === 'ready'
+      ? { label: 'Draft', tone: 'purple' }
+      : project.status === 'error'
+        ? { label: 'Error', tone: 'red' }
+        : { label: project.status, tone: 'gray' }
+
   const reviewStep: PipeStep = !latestFinal
     ? { title: 'Review & approve', state: 'pending', note: 'No preview yet' }
     : latestApproval?.decision === 'approved'
@@ -359,26 +371,34 @@ export default function ProjectPage() {
 
   return (
     <div className="workspace-page">
-      <div className="ws-header">
-        <div className="ws-header-main">
-          <Link to="/" className="ws-back">
-            ← Projects
-          </Link>
+      <div className="ws-hero">
+        <div className="ws-hero-main">
           <div className="ws-title-row">
             <h1 className="ws-title">{project.name}</h1>
             <span className="chip chip-purple">{platformLabel(project.platform)}</span>
-            <span className="chip">{project.duration_s}s target</span>
+            <span
+              className={`chip ${
+                productionState.tone === 'green'
+                  ? 'chip-green'
+                  : productionState.tone === 'amber'
+                    ? 'chip-amber'
+                    : productionState.tone === 'red'
+                      ? 'chip-red'
+                      : productionState.tone === 'purple'
+                        ? 'chip-purple'
+                        : ''
+              }`}
+            >
+              {productionState.label}
+            </span>
             {project.suite?.stage && <span className="chip">{project.suite.stage}</span>}
           </div>
-          <p className="ws-sub mono">{project.root_path}</p>
+          <p className="ws-hero-sub">
+            {assets.length} clip{assets.length === 1 ? '' : 's'} · {platformLabel(project.platform)} · target runtime{' '}
+            {project.duration_s}s
+          </p>
         </div>
         <div className="ws-actions">
-          {latestFinal && latestApproval?.decision === 'approved' && (
-            <span className="chip chip-green">Approved</span>
-          )}
-          {latestFinal && latestApproval?.decision === 'rejected' && (
-            <span className="chip chip-red">Changes requested</span>
-          )}
           {latestFinal && !latestApproval && (
             <>
               <button className="btn-danger-outline" onClick={() => decide(latestFinal.id, 'rejected')}>
@@ -400,60 +420,50 @@ export default function ProjectPage() {
         <div className="ws-col">
           <section className="panel">
             <div className="panel-head">
-              <span className="panel-title">Project overview</span>
+              <span className="panel-title">Production details</span>
             </div>
-            <div className="kv-list">
-              <div className="kv-row">
-                <span className="kv-key">Status</span>
-                <span className="kv-val">
-                  <span className={`badge badge-${project.status === 'ready' ? 'succeeded' : project.status === 'error' ? 'failed' : 'running'}`}>
-                    {project.status}
-                  </span>
+            <p className="muted small details-sub">Project context and current output state</p>
+            <div className="details-list">
+              <div className="details-item">
+                <span className="details-label">Status</span>
+                <span className="details-value">{productionState.label}</span>
+              </div>
+              <div className="details-item">
+                <span className="details-label">Pipeline</span>
+                <span className="details-value">
+                  Fast reel (run_fast){project.suite?.stage ? ` · ${project.suite.stage}` : ''}
                 </span>
               </div>
-              {project.suite && !project.suite.error && (
-                <div className="kv-row">
-                  <span className="kv-key">Suite stage</span>
-                  <span className="kv-val">{project.suite.stage ?? '—'}</span>
-                </div>
-              )}
-              <div className="kv-row">
-                <span className="kv-key">Created</span>
-                <span className="kv-val">{fmtDate(project.created_at)}</span>
-              </div>
-              <div className="kv-row">
-                <span className="kv-key">Updated</span>
-                <span className="kv-val">{fmtDate(project.updated_at)}</span>
-              </div>
-              <div className="kv-row">
-                <span className="kv-key">Footage</span>
-                <span className="kv-val">
+              <div className="details-item">
+                <span className="details-label">Source footage</span>
+                <span className="details-value">
                   {assets.length} clip{assets.length === 1 ? '' : 's'}
-                  {assets.length > 0 ? ` · ${fmtBytes(totalFootageBytes)}` : ''}
+                  {assets.length > 0 ? ` / ${fmtBytes(totalFootageBytes)}` : ''}
                 </span>
               </div>
-              <div className="kv-row">
-                <span className="kv-key">Target</span>
-                <span className="kv-val">
-                  {platformLabel(project.platform)} · {project.duration_s}s
+              <div className="details-item">
+                <span className="details-label">Runtime target</span>
+                <span className="details-value">{project.duration_s}s</span>
+              </div>
+              <div className="details-item">
+                <span className="details-label">Outputs</span>
+                <span className="details-value">{platformLabel(project.platform)} · 9:16 vertical</span>
+              </div>
+              <div className="details-item">
+                <span className="details-label">Latest output</span>
+                <span className="details-value">
+                  {latestFinal
+                    ? `${versionOf(latestFinal.path) || 'final'} · ${latestFinal.validation}`
+                    : 'none yet'}
                 </span>
               </div>
-              <div className="kv-row">
-                <span className="kv-key">Latest output</span>
-                <span className="kv-val">
-                  {latestFinal ? (
-                    <>
-                      {versionOf(latestFinal.path) || 'final'} ·{' '}
-                      <span className={`badge badge-${latestFinal.validation}`}>{latestFinal.validation}</span>
-                    </>
-                  ) : (
-                    <span className="muted">none yet</span>
-                  )}
-                </span>
+              <div className="details-item">
+                <span className="details-label">Last updated</span>
+                <span className="details-value">{fmtDate(project.updated_at)}</span>
               </div>
-              <div className="kv-row">
-                <span className="kv-key">Folder</span>
-                <span className="kv-val mono small kv-path" title={project.root_path}>
+              <div className="details-item">
+                <span className="details-label">Folder</span>
+                <span className="details-value mono small details-path" title={project.root_path}>
                   {project.root_path}
                 </span>
               </div>
@@ -572,6 +582,39 @@ export default function ProjectPage() {
                 <p className="muted small">Run a production job below to render the first cut; it appears here.</p>
               </div>
             )}
+          </section>
+
+          <section className="panel">
+            <div className="panel-head">
+              <span className="panel-title">Timeline / edit decision preview</span>
+              <span className="muted small">
+                {assets.length} source clip{assets.length === 1 ? '' : 's'}
+              </span>
+            </div>
+            {assets.length === 0 ? (
+              <p className="muted small" style={{ margin: 0 }}>
+                No clips yet — add footage to see the clip strip.
+              </p>
+            ) : (
+              <div className="clip-strip">
+                {assets.map((a) => (
+                  <div key={a.id} className="clip-strip-tile" title={a.managed_path}>
+                    <div className="clip-thumb" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5">
+                        <rect x="3" y="5" width="18" height="14" rx="2" />
+                        <path d="M3 9h18M8 5l-2 4M13 5l-2 4M18 5l-2 4" />
+                      </svg>
+                      <span className="clip-dur">{a.probe ? `${Number(a.probe.duration).toFixed(0)}s` : '—'}</span>
+                    </div>
+                    <div className="clip-strip-name">{a.filename}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p className="muted small" style={{ margin: '10px 0 0' }}>
+              Timeline editing is not available in this build — the pipeline cuts deterministically (run_fast). The
+              strip shows your real source clips in import order.
+            </p>
           </section>
 
           <div className="ws-two">

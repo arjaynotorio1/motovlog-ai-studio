@@ -7,7 +7,9 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 engine = create_engine(
     DB_URL,
-    connect_args={"check_same_thread": False} if DB_URL.startswith("sqlite") else {},
+    connect_args={"check_same_thread": False, "timeout": 30} if DB_URL.startswith("sqlite") else {},
+    pool_size=20,
+    max_overflow=40,
 )
 
 
