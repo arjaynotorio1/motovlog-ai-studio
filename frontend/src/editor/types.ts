@@ -30,6 +30,7 @@ export interface ClipBase {
   timeline_start_s: number
   duration_s: number
   speed?: number
+  group_id?: string | null
 }
 
 export interface MediaClip extends ClipBase {
@@ -174,12 +175,16 @@ export function activeClip(track: Track, t: number): Clip | null {
 }
 
 export function linkedClips(doc: PlanDoc, clip: Clip): ClipRef[] {
-  const group = (clip as MediaClip | AudioClip).link_group
-  if (!group) return []
+  const link = (clip as MediaClip | AudioClip).link_group
+  const userGroup = clip.group_id
+  if (!link && !userGroup) return []
   const out: ClipRef[] = []
   for (const track of doc.tracks) {
     for (const c of track.clips) {
-      if (c.id !== clip.id && (c as MediaClip | AudioClip).link_group === group) out.push({ track, clip: c })
+      if (c.id === clip.id) continue
+      const sameLink = Boolean(link) && (c as MediaClip | AudioClip).link_group === link
+      const sameUserGroup = Boolean(userGroup) && c.group_id === userGroup
+      if (sameLink || sameUserGroup) out.push({ track, clip: c })
     }
   }
   return out

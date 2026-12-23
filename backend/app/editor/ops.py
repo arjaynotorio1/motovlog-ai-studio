@@ -277,10 +277,13 @@ def apply_operations(
                     continue
                 trk, clip = found
                 group = getattr(clip, "link_group", None)
+                user_group = getattr(clip, "group_id", None)
                 for t2 in doc.tracks:
                     t2.clips = [
                         c for c in t2.clips
-                        if c.id != clip.id and not (group and getattr(c, "link_group", None) == group)
+                        if c.id != clip.id
+                        and not (group and getattr(c, "link_group", None) == group)
+                        and not (user_group and getattr(c, "group_id", None) == user_group)
                     ]
                 applied.append(f"Delete clip '{getattr(clip, 'name', clip.id)}'")
 
@@ -300,6 +303,7 @@ def apply_operations(
                 copy = clip.model_copy(deep=True)
                 copy.id = new_id("clp")
                 copy.timeline_start_s = start
+                copy.group_id = None
                 group = getattr(clip, "link_group", None)
                 new_group = new_id("lg") if group else None
                 copy.link_group = new_group
@@ -313,6 +317,7 @@ def apply_operations(
                             part.id = new_id("clp")
                             part.timeline_start_s = start
                             part.link_group = new_group
+                            part.group_id = None
                             t2.clips.append(part)
                 applied.append(f"Duplicate clip '{getattr(clip, 'name', clip.id)}' at {_fmt(start)}")
 
@@ -456,6 +461,55 @@ def apply_operations(
                     warn(idx, f"effect '{eid}' not found")
                     continue
                 applied.append(f"Remove effect '{eid}' from '{clip.name or clip.id}'")
+
+            elif op == "group_clips":
+                ids = raw.get("clip_ids")
+                if not isinstance(ids, list) or len(ids) < 2:
+                    warn(idx, "group_clips requires a clip_ids list with at least 2 clips")
+                    continue
+                clips = []
+                seen: set[str] = set()
+                for cid in ids:
+                    found = _find_clip(doc, str(cid))
+                    if found and found[1].id not in seen:
+                        seen.add(found[1].id)
+                        clips.append(found[1])
+                if len(clips) < 2:
+                    warn(idx, "group_clips needs at least 2 valid clips")
+                    continue
+                gid = new_id("grp")
+                for c in clips:
+                    c.group_id = gid
+                applied.append(f"Group {len(clips)} clips")
+
+            elif op == "ungroup_clips":
+                ids = raw.get("clip_ids")
+                gid = raw.get("group_id")
+                target_ids: set[str] = set()
+                group_ids: set[str] = set()
+                if isinstance(ids, list) and ids:
+                    for cid in ids:
+                        found = _find_clip(doc, str(cid))
+                        if found:
+                            target_ids.add(found[1].id)
+                            if getattr(found[1], "group_id", None):
+                                group_ids.add(str(found[1].group_id))
+                elif gid:
+                    group_ids.add(str(gid))
+                else:
+                    warn(idx, "ungroup_clips requires clip_ids or group_id")
+                    continue
+                count = 0
+                for t2 in doc.tracks:
+                    for c in t2.clips:
+                        cg = getattr(c, "group_id", None)
+                        if cg and (c.id in target_ids or cg in group_ids):
+                            c.group_id = None
+                            count += 1
+                if not count:
+                    warn(idx, "no grouped clips found to ungroup")
+                    continue
+                applied.append(f"Ungroup {count} clip(s)")
 
             elif op == "set_track":
                 trk = _track(doc, raw.get("track_id")) if raw.get("track_id") else _first_track(doc, raw.get("track_kind") or "")

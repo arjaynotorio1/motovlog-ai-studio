@@ -70,6 +70,8 @@ AUTO actions (executed immediately):
     {"op":"set_music","file":<filename from the AUDIO/music list>,"timeline_start_s":<sec>,"duration_s":<sec>,"volume":<0-3>,"fade_in_s":<sec>,"fade_out_s":<sec>}
     {"op":"set_framing","mode":"fill|fit","zoom":<1-3>,"offset_x":<-1..1>,"offset_y":<-1..1>}
     {"op":"set_speed","clip_id":<id>,"speed":<0.25-4.0>} (timeline duration stays duration_s; source consumed scales with speed)
+    {"op":"group_clips","clip_ids":[<id>,<id>,...]} (group 2+ clips as one move/trim/delete unit)
+    {"op":"ungroup_clips","clip_ids":[<id>,...] OR "group_id":<id>}
   Linked video + camera-audio clips must both be edited (include an op for each clip id). Clips on one track never overlap. Use ONLY ids from the project state.
 - {"type":"undo_timeline","aspect":"<optional 9:16|16:9>"} / {"type":"redo_timeline","aspect":"<optional>"}
 - {"type":"create_montage","asset_ids":["<id>",...],"clip_duration_s":<0.5-20 default 3>,"aspect":"<optional>"} -> build a sequential montage from selected clips (replaces video + camera-audio clips).

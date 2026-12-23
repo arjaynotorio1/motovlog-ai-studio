@@ -245,9 +245,9 @@ export default function SettingsPage() {
         </div>
       </div>
 
-      {error && <p className="error">{error}</p>}
-      {notice && <p className="notice">{notice}</p>}
-      {appNotice && <p className="notice">{appNotice}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+      {notice && <p className="notice" role="status" aria-live="polite">{notice}</p>}
+      {appNotice && <p className="notice" role="status" aria-live="polite">{appNotice}</p>}
 
       <div className="settings-tabs" role="tablist" aria-label="Settings sections">
         {TABS.map((t) => (
@@ -660,15 +660,15 @@ export default function SettingsPage() {
                 </ul>
 
                 {r && !('ok' in r) ? (
-                  <p className="error">{r.error}</p>
+                  <p className="error" role="alert">{r.error}</p>
                 ) : r ? (
                   r.ok ? (
-                    <p className="notice">
+                    <p className="notice" role="status" aria-live="polite">
                       Reachable: {r.protocol} · {r.latency_ms} ms · model {r.model}
                       {r.reply_preview ? ` · replied “${r.reply_preview}”` : ''}
                     </p>
                   ) : (
-                    <p className="error">
+                    <p className="error" role="alert">
                       Failed ({r.error?.code}){r.http_status ? ` HTTP ${r.http_status}` : ''}: {r.error?.message}
                     </p>
                   )

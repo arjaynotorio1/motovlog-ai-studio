@@ -241,8 +241,8 @@ export default function FootageLibraryPage() {
         </button>
       </div>
 
-      {error && <p className="error">{error}</p>}
-      {notice && <p className="notice">{notice}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+      {notice && <p className="notice" role="status" aria-live="polite">{notice}</p>}
 
       <div className="media-toolbar">
         <div className="media-tabs" role="tablist" aria-label="Media type">
@@ -430,7 +430,7 @@ export default function FootageLibraryPage() {
                 onChange={(e) => { setRelinkPath(e.target.value); setRelinkCheck(null) }}
                 aria-label="New path to the original video"
               />
-              {relinkError && <p className="error">{relinkError}</p>}
+              {relinkError && <p className="error" role="alert">{relinkError}</p>}
               {relinkCheck && (
                 <div className={`library-compare ${relinkCheck.matches ? 'ok' : 'bad'}`}>
                   <strong>{relinkCheck.matches ? 'Replacement matches the registered clip.' : 'Replacement does NOT match:'}</strong>

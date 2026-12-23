@@ -78,7 +78,7 @@ export default function ProductionJobsPage() {
         </button>
       </div>
 
-      {error && <p className="error">{error}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
 
       <div className="ws-two jobs-layout">
         <section className="panel">
@@ -196,7 +196,7 @@ export default function ProductionJobsPage() {
           <span className="panel-title">Render history (all revisions, QC, approvals, exports)</span>
           <button type="button" className="secondary btn-xs" onClick={() => void load()}>Refresh history</button>
         </div>
-        {historyError && <p className="error small">{historyError}</p>}
+        {historyError && <p className="error small" role="alert">{historyError}</p>}
         {history.length === 0 ? (
           <p className="muted small">No final renders yet. Render a timeline to populate the unified history.</p>
         ) : (

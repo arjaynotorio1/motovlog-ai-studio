@@ -54,7 +54,7 @@ export default function HealthPage({ embedded = false }: { embedded?: boolean })
     }
   }, [])
 
-  if (error) return <p className="error">{error}</p>
+  if (error) return <p className="error" role="alert">{error}</p>
   if (!health) return <p className="muted">Loading…</p>
 
   const checks: { label: string; ok: boolean; detail?: string }[] = [

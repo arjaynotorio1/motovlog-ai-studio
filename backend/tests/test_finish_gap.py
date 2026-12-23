@@ -256,3 +256,50 @@ def test_qc_normalized_report_and_gate(client, fixture_clip, tmp_path, db_sessio
     r = client.put("/api/settings/app", json={"storage": {"cache_dir": "relative/cache"}})
     assert r.status_code == 400
     shutil.rmtree(p["root_path"], ignore_errors=True)
+
+
+def test_clip_grouping_ops_and_persistence(client, fixture_clip):
+    from app.editor.plan import PlanDoc
+    from app.editor.ops import apply_operations
+
+    p = _project(client, "Clip Grouping", starter_media_path=str(fixture_clip))
+    doc_data = client.get(f"/api/projects/{p['id']}/edit-plan?aspect=9:16").json()["doc"]
+    parsed = PlanDoc.model_validate(doc_data)
+    vclip = next(t for t in parsed.tracks if t.kind == "video").clips[0]
+    aclip = next(t for t in parsed.tracks if t.kind == "audio_camera").clips[0]
+
+    # invalid group with <2 clips warned and not applied
+    _d0, applied0, warnings0 = apply_operations(parsed, [{"op": "group_clips", "clip_ids": [vclip.id]}], asset_info={}, music_info={})
+    assert not applied0 and warnings0 and any("at least 2" in w for w in warnings0)
+
+    grouped, applied, warnings = apply_operations(
+        parsed, [{"op": "group_clips", "clip_ids": [vclip.id, aclip.id]}], asset_info={}, music_info={}
+    )
+    assert applied and not warnings and grouped.tracks[0].clips[0].group_id
+    g1 = next(t for t in grouped.tracks if t.kind == "video").clips[0].group_id
+    g2 = next(t for t in grouped.tracks if t.kind == "audio_camera").clips[0].group_id
+    assert g1 and g1 == g2
+
+    # persist through API PUT/GET and verify field survives
+    r = client.put(f"/api/projects/{p['id']}/edit-plan?aspect=9:16", json=grouped.model_dump())
+    assert r.status_code == 200, r.text
+    saved = PlanDoc.model_validate(r.json()["doc"])
+    assert next(t for t in saved.tracks if t.kind == "video").clips[0].group_id == g1
+    assert next(t for t in saved.tracks if t.kind == "audio_camera").clips[0].group_id == g1
+
+    # ungroup by one member clears the whole group
+    ungrouped, applied_u, warnings_u = apply_operations(
+        saved, [{"op": "ungroup_clips", "clip_ids": [vclip.id]}], asset_info={}, music_info={}
+    )
+    assert applied_u and not warnings_u
+    assert next(t for t in ungrouped.tracks if t.kind == "video").clips[0].group_id is None
+    assert next(t for t in ungrouped.tracks if t.kind == "audio_camera").clips[0].group_id is None
+
+    # ops path addition is accepted by the AI schema allowlist
+    from app.agent.tools import validate_action
+    clean, err = validate_action({"type": "edit_timeline", "operations": [
+        {"op": "group_clips", "clip_ids": [vclip.id, aclip.id]},
+        {"op": "ungroup_clips", "group_id": g1},
+    ]})
+    assert clean is not None and err is None and len(clean["operations"]) == 2
+    shutil.rmtree(p["root_path"], ignore_errors=True)

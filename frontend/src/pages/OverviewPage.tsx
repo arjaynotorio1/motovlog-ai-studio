@@ -41,7 +41,7 @@ export default function OverviewPage() {
     return () => clearInterval(t)
   }, [load])
 
-  if (error) return <p className="error">{error}</p>
+  if (error) return <p className="error" role="alert">{error}</p>
   if (!bundles || !health) return <p className="muted">Loading…</p>
 
   const finalStates = bundles

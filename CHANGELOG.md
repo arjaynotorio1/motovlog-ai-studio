@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-24 - Finish remaining R005 accessibility + R050 arbitrary multi-clip grouping
+
+**R050 ? arbitrary multi-clip grouping**
+- Timeline model/API: `ClipBase.group_id` persisted in `PlanDoc` revisions; Python ops `group_clips` / `ungroup_clips` (CLI/AI allowlist + prompt updated); delete/duplicate/ripple/split/paste semantics handle custom groups safely.
+- Timeline UI: Ctrl/Cmd/Shift-click multi-select, Group/Ungroup toolbar buttons, context-menu actions, Ctrl+G / Ctrl+Shift+G shortcuts, grouped clip outline + `G` badge. Grouped clips move/trim/delete/ripple/split together; split assigns a fresh group id to right-side clips; duplicate clones a new group; paste clears group membership.
+- Tests: backend grouping ops + API persistence + AI schema validation; frontend interaction test (Ctrl-click, Group, Ungroup) plus `linkedClips` group awareness.
+
+**R005 ? control states, confirmations, keyboard + automated a11y audit**
+- ConfirmDialog: keyboard focus trap (Tab/Shift+Tab), Escape close, focus restore to trigger on close, initial focus management, `role="alert"` for errors. Global page error messages use `role="alert"`; notices use `role="status" aria-live="polite"`.
+- Automated `axe-core` audit suite (Vitest + jsdom) covering AppShell navigation, Projects page + New Project modal, Media Library, all Settings tabs and Timeline toolbar/clip controls. Added `axe-core` dev dependency.
+
+**Verification**
+- Backend: `pytest backend/tests -q` -> **108 passed**.
+- Frontend: `npm run build` clean; `npm test` -> **11 passed** (4 files: UI, design tokens/contrast, a11y axe audit, clip grouping).
+- Gap audit: **116 Have ? 1 Partial ? 0 Missing (99.6% weighted)**; only R081 (external Insta360 raw `.insv` 360 reframing / render-time audio stream choice) remains Partial intentionally.
+
 ## 2026-12-23 - Finish gap pass: spec closure, pagination/virtualization, render settings, QC gate, tests
 
 **Media + library**

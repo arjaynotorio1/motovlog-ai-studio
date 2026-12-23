@@ -46,7 +46,7 @@ export default function AgentActivityPage() {
         </button>
       </div>
 
-      {error && <p className="error">{error}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
 
       {!bundles ? (
         <div className="empty-state">

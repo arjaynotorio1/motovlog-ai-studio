@@ -1954,3 +1954,8 @@ canvas.pc-thumb, canvas.review-thumb { width: 100%; height: 100%; object-fit: co
 :root[data-accent="amber"] {
   --accent: #F59E0B; --accent-dim: rgba(245, 158, 11, 0.15); --accent-border: rgba(245, 158, 11, 0.35);
 }
+
+/* Clip grouping */
+.nle-clip.grouped { border-top-color: #38bdf8; border-bottom-color: #38bdf8; }
+.nle-clip.grouped.selected { box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.55), 0 0 14px rgba(56, 189, 248, 0.35); }
+.nle-badge-group { right: 3px; top: 2px; background: #0369a1; font-weight: 800; font-size: 8px; }

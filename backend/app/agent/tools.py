@@ -41,6 +41,7 @@ ALLOWED_EDIT_OPS = {
     "add_clip", "move_clip", "trim_clip", "split_clip", "delete_clip", "duplicate_clip",
     "add_title", "update_title", "set_transition", "add_effect", "remove_effect",
     "set_track", "add_track", "remove_track", "set_music", "set_framing", "set_speed",
+    "group_clips", "ungroup_clips",
 }
 READ_TOOLS = {
     "get_project_state", "get_jobs", "get_job", "get_job_log", "get_app_logs", "get_qc_report",

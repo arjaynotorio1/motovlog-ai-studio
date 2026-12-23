@@ -697,6 +697,7 @@ export default function ProjectPage() {
     if (!refN) return
     const group: ClipRef[] = [refN, ...linkedClips(next, refN.clip)]
     const newGroup = newId('lg')
+    const newUserGroup = newId('grp')
     let did = false
     for (const g of group) {
       const clip = g.clip
@@ -714,6 +715,7 @@ export default function ProjectPage() {
         ;(right as MediaClip).link_group = newGroup
         ;(clip as MediaClip).link_group = newGroup
       }
+      if (right.group_id) right.group_id = newUserGroup
       clip.duration_s = leftDur
       g.track.clips.push(right)
       did = true
@@ -736,6 +738,7 @@ export default function ProjectPage() {
     const primaryStart = resolveStart(refN.track, exclOn(refN.track.id), primaryDesired, refN.clip.duration_s)
     const shift = primaryStart - refN.clip.timeline_start_s
     const newGroup = newId('lg')
+    const newUserGroup = group.some((g) => g.clip.group_id) ? newId('grp') : null
     let newPrimaryId: string | null = null
     group.forEach((g, idx) => {
       const copy = clone(g.clip)
@@ -743,6 +746,7 @@ export default function ProjectPage() {
       if ('link_group' in copy && (copy as MediaClip).link_group) {
         ;(copy as MediaClip).link_group = newGroup
       }
+      copy.group_id = copy.group_id && newUserGroup ? newUserGroup : null
       const trk = next.tracks.find((t) => t.id === g.track.id)
       if (!trk) return
       const desired = Math.max(0, g.clip.timeline_start_s + shift)
@@ -979,6 +983,7 @@ export default function ProjectPage() {
     const copy = clone(cb.clip) as Clip
     copy.id = newId('clp')
     ;(copy as any).link_group = null
+    copy.group_id = null
     const dur = copy.duration_s
     const rt = resolveStart(track, new Set(), start, dur)
     if (rt == null) { setError('No free space at the playhead on that track.'); return }
@@ -997,9 +1002,10 @@ export default function ProjectPage() {
     const targetRef = findClip(next, clipId)
     if (!targetRef) return
     const group = (targetRef.clip as MediaClip | AudioClip).link_group
+    const userGroup = targetRef.clip.group_id
     const removedByTrack = new Map<string, { start: number; dur: number }[]>()
     for (const trk of next.tracks) {
-      const toRemove = trk.clips.filter((c) => c.id === clipId || (!!group && (c as any).link_group === group))
+      const toRemove = trk.clips.filter((c) => c.id === clipId || (!!group && (c as any).link_group === group) || (!!userGroup && c.group_id === userGroup))
       if (!toRemove.length) continue
       const spans = toRemove.map((c) => ({ start: c.timeline_start_s, dur: c.duration_s }))
       trk.clips = trk.clips.filter((c) => !toRemove.some((x) => x.id === c.id))
@@ -1439,7 +1445,7 @@ export default function ProjectPage() {
   if (loadError && !project) {
     return (
       <div className="editor-fallback">
-        <p className="error">{loadError}</p>
+        <p className="error" role="alert">{loadError}</p>
         <Link to="/">← Back to projects</Link>
       </div>
     )

@@ -199,7 +199,7 @@ export default function ProjectsPage() {
         </button>
       </div>
 
-      {error && <p className="error">{error}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
 
       {showCreate && (
         <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="New project" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) setShowCreate(false) }}>
@@ -292,7 +292,7 @@ export default function ProjectsPage() {
                   />
                 </label>
               </div>
-              {formError && <p className="error small">{formError}</p>}
+              {formError && <p className="error small" role="alert">{formError}</p>}
               <p className="muted small">
                 Creates a suite project folder under the projects root (default <code>E:\Reels</code>). Starter media is
                 linked in place ? originals are never copied. Aspect ratio can be 9:16, 16:9, 1:1 or any custom W:H.

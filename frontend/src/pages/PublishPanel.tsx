@@ -179,8 +179,8 @@ export default function PublishPanel({ projectId, latestFinalId }: { projectId: 
           </div>
         </form>
       )}
-      {error && <p className="error">{error}</p>}
-      {notice && <p className="notice">{notice}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+      {notice && <p className="notice" role="status" aria-live="polite">{notice}</p>}
 
       {jobs.length > 0 && (
         <table>

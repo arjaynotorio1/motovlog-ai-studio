@@ -242,8 +242,8 @@ export default function ApprovalsPage() {
         </div>
       </div>
 
-      {error && <p className="error">{error}</p>}
-      {notice && <p className="notice">{notice}</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+      {notice && <p className="notice" role="status" aria-live="polite">{notice}</p>}
 
       {!bundles ? (
         <div className="empty-state">
@@ -513,7 +513,7 @@ export default function ApprovalsPage() {
                   </button>
                 </div>
                 {selected.decision !== 'approved' && <p className="muted small">Approve the render first to enable folder export.</p>}
-                {exportError && <p className="error small">{exportError}</p>}
+                {exportError && <p className="error small" role="alert">{exportError}</p>}
                 {selected.decision === 'rejected' && (
                   <p className="small"><Link className="nle-banner-link" to={`/projects/${selected.bundle.project.id}?review_notes=${encodeURIComponent(selected.notes || '')}`}>Open in editor with review notes ?</Link></p>
                 )}

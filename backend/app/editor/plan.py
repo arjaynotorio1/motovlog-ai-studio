@@ -124,6 +124,7 @@ class ClipBase(Strict):
     timeline_start_s: float = Field(ge=0.0, le=86400.0)
     duration_s: float = Field(gt=0.0, le=86400.0)
     speed: float = Field(default=1.0, ge=0.25, le=4.0)
+    group_id: Optional[str] = Field(default=None, max_length=64)
 
 
 class MediaClip(ClipBase):

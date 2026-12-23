@@ -270,3 +270,10 @@ Webhook submission payload (app → n8n): `{ idempotency_key, publish_job_id, pr
 - Settings additions: `storage.cache_dir` (absolute path, dynamic cache root), applied `storage.proxy_policy`, `performance.{encoder,proxy_height,max_proxy_jobs,max_parallel_jobs}`; `advanced.{debug_mode,feature_flags}` exposed in diagnostics; provider `supports_vision` override accepted in `PUT /api/settings/providers/{id}`.
 - Typed request models now cover edit-plan PUT (`{doc?, expected_revision?, actor?}` or raw doc), copy plan, artifact export, cache clear, app settings and media/music link/relink.
 - Paired `.insv` metadata: probe entries include `audio_streams` and `insta360 {paired_insv, recording_prefix, requires_external_reframe}`; raw `.insv` import remains `415 raw_insv` with paired-file guidance.
+
+## Accessibility + clip grouping additions (2026-12-24)
+
+- Clip schema: every clip type accepts optional `group_id` (`<=64 chars`, `null` when ungrouped). Grouped clips move/trim/delete/ripple/split as a unit; split right-side clips get a new group id; duplicated clips get a fresh group id; pasted clips clear `group_id`.
+- Edit operations: `{"op":"group_clips","clip_ids":[id,id,...]}` (2+ valid clips) assigns a new `group_id`; `{"op":"ungroup_clips","clip_ids":[...]}` or `{"op":"ungroup_clips","group_id":"grp_..."}` clears `group_id` for the full group. Both accepted by AI `edit_timeline` allowlist.
+- UI: Ctrl/Cmd/Shift-click multi-select, Group / Ungroup toolbar buttons, context menu entries, Ctrl+G / Ctrl+Shift+G, grouped outline + `G` badge.
+- Accessibility: ConfirmDialog traps Tab focus, closes on Escape, restores focus; errors use `role="alert"`, notices `role="status" aria-live="polite"`; automated axe-core coverage added for shell, Projects/modal, Media Library, Settings tabs and Timeline.

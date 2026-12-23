@@ -17,6 +17,7 @@ import {
   findClip,
   fmtTime,
   linkedClips,
+  newId,
   resolveStart,
   round3,
   snapCandidates,
@@ -181,6 +182,7 @@ export default function Timeline(props: TimelineProps) {
   const [scrubbing, setScrubbing] = useState(false)
   const [snapEnabled, setSnapEnabled] = useState(defaultSnap !== false)
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; clipId: string } | null>(null)
+  const [multiSelectedIds, setMultiSelectedIds] = useState<string[]>([])
   const snapEnabledRef = useRef(snapEnabled)
   snapEnabledRef.current = snapEnabled
 
@@ -374,6 +376,102 @@ export default function Timeline(props: TimelineProps) {
     commitRef.current(next, drag.label)
   }
 
+  const clipExists = useCallback((clipId: string): boolean => {
+    const d = docRef.current
+    return Boolean(d?.tracks.some((t) => t.clips.some((c) => c.id === clipId)))
+  }, [])
+
+  const selectClipWithModifiers = (clipId: string, e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => {
+    if (!e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      setMultiSelectedIds([clipId])
+      onSelectClip(clipId)
+      return
+    }
+    const valid = multiSelectedIds.filter(clipExists)
+    if (valid.includes(clipId)) {
+      const next = valid.filter((id) => id !== clipId)
+      setMultiSelectedIds(next)
+      if (next.length === 0) onSelectClip(null)
+      else if (selectedClipId === clipId) onSelectClip(next[next.length - 1])
+    } else {
+      setMultiSelectedIds([...valid, clipId])
+      onSelectClip(clipId)
+    }
+  }
+
+  const groupSelected = useCallback(() => {
+    const d = docRef.current
+    if (!d) return
+    const ids = new Set(multiSelectedIds.filter(clipExists))
+    if (ids.size < 2) return
+    const next = clone(d)
+    const gid = newId('grp')
+    for (const trk of next.tracks) {
+      for (const c of trk.clips) {
+        if (ids.has(c.id)) c.group_id = gid
+      }
+    }
+    commitRef.current(next, `Group ${ids.size} clips`)
+  }, [clipExists, multiSelectedIds])
+
+  const ungroupSelected = useCallback(() => {
+    const d = docRef.current
+    if (!d) return
+    const selected = new Set(multiSelectedIds)
+    const groupIds = new Set<string>()
+    let hasUngroup = false
+    for (const trk of d.tracks) {
+      for (const c of trk.clips) {
+        if (selected.has(c.id) && c.group_id) {
+          groupIds.add(c.group_id)
+          hasUngroup = true
+        }
+      }
+    }
+    if (!hasUngroup) return
+    const next = clone(d)
+    let count = 0
+    for (const trk of next.tracks) {
+      for (const c of trk.clips) {
+        if (selected.has(c.id) || (c.group_id && groupIds.has(c.group_id))) {
+          if (c.group_id) count += 1
+          c.group_id = null
+        }
+      }
+    }
+    if (count > 0) commitRef.current(next, `Ungroup ${count} clips`)
+  }, [multiSelectedIds])
+
+  useEffect(() => {
+    const d = docRef.current
+    const valid = new Set<string>()
+    if (d) for (const trk of d.tracks) for (const c of trk.clips) valid.add(c.id)
+    setMultiSelectedIds((prev) => {
+      const cleaned = prev.filter((id) => valid.has(id))
+      if (!selectedClipId) return prev.length ? [] : (cleaned.length === prev.length ? prev : cleaned)
+      if (cleaned.includes(selectedClipId)) return cleaned.length === prev.length ? prev : cleaned
+      return [selectedClipId]
+    })
+  }, [doc, selectedClipId])
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g') {
+        e.preventDefault()
+        if (e.shiftKey) ungroupSelected()
+        else groupSelected()
+      } else if (e.key === 'Escape') {
+        setContextMenu(null)
+        setAddTrackOpen(false)
+        setMultiSelectedIds([])
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [groupSelected, ungroupSelected])
+
   const beginClipGesture = (
     e: React.PointerEvent,
     track: Track,
@@ -381,12 +479,13 @@ export default function Timeline(props: TimelineProps) {
     mode: 'move' | 'trim',
     edge?: 'left' | 'right',
   ) => {
-    if (e.button !== 0 || e.ctrlKey || e.metaKey) {
-      if (e.button === 0) onSelectClip(clip.id)
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) {
+      if (e.button === 0) selectClipWithModifiers(clip.id, e)
       return
     }
     e.stopPropagation()
     e.preventDefault()
+    setMultiSelectedIds([clip.id])
     onSelectClip(clip.id)
     const d = docRef.current
     const entries = entriesFor(d, track, clip)
@@ -593,9 +692,9 @@ export default function Timeline(props: TimelineProps) {
     const inS = displayIn(clip)
     const left = Math.round(start * pxPerSec)
     const width = Math.max(10, Math.round(dur * pxPerSec))
-    const selected = selectedClipId === clip.id
+    const selected = selectedClipId === clip.id || multiSelectedIds.includes(clip.id)
     const variant = clip.kind === 'media' ? (track.kind === 'overlay' ? 'overlay' : 'video') : clip.kind
-    const cls = `nle-clip nle-clip-${variant} ${selected ? 'selected' : ''}`
+    const cls = `nle-clip nle-clip-${variant} ${selected ? 'selected' : ''} ${clip.group_id ? 'grouped' : ''}`
     const style: React.CSSProperties = { left, width }
     const content = () => {
       if (clip.kind === 'title') {
@@ -640,12 +739,18 @@ export default function Timeline(props: TimelineProps) {
         className={cls}
         style={style}
         data-clip-id={clip.id}
+        data-group-id={clip.group_id || undefined}
         title={`${clipLabel(clip)} · ${fmtTime(start)} → ${fmtTime(start + dur)}`}
         onPointerDown={(e) => beginClipGesture(e, track, clip, 'move')}
         onContextMenu={(e) => {
           e.preventDefault()
           e.stopPropagation()
-          onSelectClip(clip.id)
+          if (!multiSelectedIds.includes(clip.id)) {
+            setMultiSelectedIds([clip.id])
+            onSelectClip(clip.id)
+          } else if (selectedClipId !== clip.id) {
+            onSelectClip(clip.id)
+          }
           setContextMenu({ x: e.clientX, y: e.clientY, clipId: clip.id })
         }}
         onDoubleClick={(e) => {
@@ -661,6 +766,7 @@ export default function Timeline(props: TimelineProps) {
           onPointerDown={(e) => beginClipGesture(e, track, clip, 'trim', 'left')}
         />
         {content()}
+        {clip.group_id && <span className="nle-badge nle-badge-group" title="Grouped clip (Ctrl+G group / Ctrl+Shift+G ungroup)">G</span>}
         <span
           className="nle-handle nle-handle-r"
           title="Trim end"
@@ -730,6 +836,31 @@ export default function Timeline(props: TimelineProps) {
         <IconBtn title="Delete clip (Del)" onClick={onDeleteClip} disabled={!selectedClipId} danger>
           <svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.5 9v4M11.5 9v4" strokeLinecap="round" strokeLinejoin="round" /></svg>
         </IconBtn>
+        <button
+          type="button"
+          className="nle-tl-text-btn"
+          onClick={groupSelected}
+          disabled={multiSelectedIds.filter(clipExists).length < 2}
+          title="Group selected clips (Ctrl+G). Ctrl/Shift-click clips to multi-select."
+        >
+          Group
+        </button>
+        <button
+          type="button"
+          className="nle-tl-text-btn"
+          onClick={ungroupSelected}
+          disabled={!multiSelectedIds.some((id) => {
+            const d = docRef.current
+            for (const trk of d?.tracks ?? []) {
+              const c = trk.clips.find((x) => x.id === id)
+              if (c?.group_id) return true
+            }
+            return false
+          })}
+          title="Ungroup selected clips (Ctrl+Shift+G)"
+        >
+          Ungroup
+        </button>
         <span className="nle-tl-sep" />
         <button type="button" className="nle-tl-text-btn" onClick={onAddTitle} title="Add title at playhead">
           <span className="nle-tl-t">T</span> Add title
@@ -900,6 +1031,7 @@ export default function Timeline(props: TimelineProps) {
                   }}
                   onPointerDown={(e) => {
                     if (e.target === e.currentTarget) {
+                      setMultiSelectedIds([])
                       onSelectClip(null)
                       onSeek(xToTime(e.clientX))
                     }
@@ -957,6 +1089,29 @@ export default function Timeline(props: TimelineProps) {
               <button type="button" role="menuitem" onClick={() => { onSplit(); close() }}>Split at playhead</button>
               <button type="button" role="menuitem" onClick={() => { onDeleteClip(); close() }}>Delete (lift)</button>
               <button type="button" role="menuitem" onClick={() => { onRippleDelete?.(clip.id); close() }}>Ripple delete</button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={multiSelectedIds.filter(clipExists).length < 2}
+                onClick={() => { groupSelected(); close() }}
+              >
+                Group selected clips ({multiSelectedIds.filter(clipExists).length})
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!multiSelectedIds.some((id) => {
+                  const d = docRef.current
+                  for (const trk of d?.tracks ?? []) {
+                    const c = trk.clips.find((x) => x.id === id)
+                    if (c?.group_id) return true
+                  }
+                  return false
+                })}
+                onClick={() => { ungroupSelected(); close() }}
+              >
+                Ungroup clips
+              </button>
               {(clip.kind === 'media' || clip.kind === 'audio') && (
                 <button type="button" role="menuitem" onClick={() => { onDetachLink?.(clip.id); close() }}>{group ? 'Detach audio/video' : 'Link audio/video'}</button>
               )}
