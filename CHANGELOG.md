@@ -31,6 +31,8 @@
 - `backend/tests/test_migrations.py`: Alembic upgrade head + downgrade base against temp DB.
 - Frontend Vitest (jsdom): startup/theme, New Project modal defaults + custom aspect submit, paginated library filters/Load more, design token/WCAG contrast QA (5 tests).
 - Full verification: `pytest backend/tests -q` -> **107 passed**; `npm run build` clean; `npm test` -> **5 passed**.
+- Platform lifecycle (`scripts/test-platform.ps1`, updated T5 to use a timeline render for linked media): **35 passed / 0 failed** - cold start, repeat-start idempotence, publishing enable/disable + secret redaction, foreign port conflict safety, active-render stop refusal + completion, graceful/repeated stop, restart recovery, data preservation, SQLite integrity, credential key retained.
+- Live platform smoke on the running server: SPA/JS 200, custom 4:5 project, linked music, custom 360x450 24fps timeline render, artifact probe, render history, paginated media library, diagnostics (alembic `d4e5f6a7b8c9`), availability scan, clean project delete with linked original untouched.
 
 
 ## 2026-12-23 - Spec completion pass: project lifecycle, editor shell, timeline tools, review/export, settings/cache/health, concurrency + SSE

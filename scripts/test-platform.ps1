@@ -123,7 +123,7 @@ $script:testProjectName = "M9 lifecycle $runTag"
 $proj = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/projects" -ContentType "application/json" -Body (@{ name = $script:testProjectName; duration_s = 10 } | ConvertTo-Json)
 $script:testProjectId = $proj.id
 $null = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/projects/$($proj.id)/media" -ContentType "application/json" -Body (@{ source_path = $fixture } | ConvertTo-Json)
-$job = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/projects/$($proj.id)/jobs" -ContentType "application/json" -Body (@{ job_type = "fast_reel"; options = @{ duration_s = 6; pace = "fast"; music_mode = "none" } } | ConvertTo-Json)
+$job = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/projects/$($proj.id)/jobs" -ContentType "application/json" -Body (@{ job_type = "timeline"; options = @{ platform = "instagram_reels"; aspect = "9:16" } } | ConvertTo-Json)
 Start-Sleep -Seconds 2
 $health = Get-Health
 $r = Invoke-PlatformScript "stop-platform.ps1"
