@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 
@@ -7,8 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import Artifact, Approval, Project, new_id, utcnow_iso
-from ..schemas import ApprovalCreate, ApprovalOut
+from ..models import Artifact, Approval, Job, Project, StageRun, new_id, utcnow_iso
+from ..schemas import ApprovalCreate, ApprovalOut, ExportRequest
 from .helpers import error, is_inside
 
 router = APIRouter(prefix="/api", tags=["artifacts"])
@@ -98,6 +99,28 @@ def approve_artifact(project_id: str, artifact_id: str, body: ApprovalCreate, db
     path = Path(artifact.path)
     if not path.is_file():
         raise error(409, "file_missing", "artifact file is missing on disk; cannot approve it")
+    if body.decision == "approved":
+        # A measured QC report that failed (or still has blockers) blocks approval.
+        qc_rows = db.scalars(
+            select(Artifact).where(Artifact.project_id == project.id, Artifact.type == "qc_report")
+            .order_by(Artifact.created_at.desc()).limit(10)
+        ).all()
+        for qc_art in qc_rows:
+            if qc_art.job_id and artifact.job_id and qc_art.job_id != artifact.job_id:
+                continue
+            if not qc_art.job_id and qc_art.revision_id is not None and artifact.revision_id is not None and qc_art.revision_id != artifact.revision_id:
+                continue
+            try:
+                report = json.loads(Path(qc_art.path).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            blockers = report.get("blockers") or []
+            status = str(report.get("status") or "").upper()
+            if status and status != "PASS":
+                raise error(409, "qc_blocked", "QC report did not pass; resolve QC blockers before approving")
+            if blockers:
+                raise error(409, "qc_blocked", f"QC report has {len(blockers)} blocker(s); resolve them before approving")
+            break
     approval = Approval(
         id=new_id(),
         project_id=project.id,
@@ -151,7 +174,7 @@ def list_artifacts(project_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/projects/{project_id}/artifacts/{artifact_id}/export", status_code=201)
-def export_artifact(project_id: str, artifact_id: str, body: dict, db: Session = Depends(get_db)):
+def export_artifact(project_id: str, artifact_id: str, body: ExportRequest, db: Session = Depends(get_db)):
     """Copy an approved final render to a user-selected folder (explicit export action)."""
     import shutil
     from pathlib import Path as _P
@@ -174,7 +197,7 @@ def export_artifact(project_id: str, artifact_id: str, body: dict, db: Session =
         raise error(403, "not_approved", "approve the render before exporting it")
     if approval.artifact_size is not None and src.stat().st_size != approval.artifact_size:
         raise error(409, "artifact_changed", "approved render changed on disk; re-approve before exporting")
-    raw_dest = str((body or {}).get("destination_dir") or "").strip()
+    raw_dest = str(body.destination_dir or "").strip()
     if not raw_dest:
         raise error(400, "missing_destination", "destination_dir is required")
     dest_dir = _P(raw_dest).expanduser()
@@ -198,6 +221,118 @@ def export_artifact(project_id: str, artifact_id: str, body: dict, db: Session =
         "artifact_id": art.id, "source_artifact_id": artifact.id,
         "destination_path": str(target), "size_bytes": target.stat().st_size,
         "created_at": art.created_at,
+    }
+
+
+
+@router.get("/projects/{project_id}/render-history")
+def render_history(project_id: str, limit: int = 100, db: Session = Depends(get_db)):
+    """Unified per-render history: revision, render/QC jobs, approval and export state."""
+    project = db.get(Project, project_id)
+    if project is None:
+        raise error(404, "not_found", f"project {project_id} not found")
+    finals = db.scalars(
+        select(Artifact).where(Artifact.project_id == project.id, Artifact.type == "final_video")
+        .order_by(Artifact.created_at.desc()).limit(max(1, min(500, int(limit or 100))))
+    ).all()
+    artifacts = db.scalars(
+        select(Artifact).where(Artifact.project_id == project.id).order_by(Artifact.created_at.desc())
+    ).all()
+    jobs = {j.id: j for j in db.scalars(select(Job).where(Job.project_id == project.id)).all()}
+    approvals = db.scalars(
+        select(Approval).where(Approval.project_id == project.id).order_by(Approval.created_at.desc())
+    ).all()
+    out = []
+    for final in finals:
+        job = jobs.get(final.job_id or "")
+        qc = next((a for a in artifacts if a.type == "qc_report" and (
+            (final.job_id and a.job_id == final.job_id)
+            or (final.revision_id is not None and a.revision_id == final.revision_id)
+        )), None)
+        qc_report = None
+        if qc is not None and Path(qc.path).is_file():
+            try:
+                qc_report = json.loads(Path(qc.path).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                qc_report = None
+        ap = next((a for a in approvals if a.artifact_id == final.id), None)
+        exported = next((a for a in artifacts if a.type == "exported_video" and a.source_artifact_id == final.id), None)
+        lifecycle = "Exported" if exported else (
+            "Approved" if (ap and ap.decision == "approved") else (
+                "Changes Requested" if (ap and ap.decision == "rejected") else (
+                    "QC" if (job and job.job_type == "qc_check" and job.status in ("queued", "running")) else (
+                        "Queued" if (job and job.status == "queued") else (
+                            "Rendering" if (job and job.status == "running") else "Ready for Review"
+                        )
+                    )
+                )
+            )
+        )
+        out.append({
+            "artifact_id": final.id, "revision_id": final.revision_id,
+            "created_at": final.created_at, "path": final.path, "validation": final.validation,
+            "job": None if job is None else {
+                "id": job.id, "job_type": job.job_type, "status": job.status,
+                "progress": job.progress, "error": job.error_summary,
+                "outputs": json.loads(job.outputs_json) if job.outputs_json else None,
+                "stages": [{"name": s.stage_name, "status": s.status, "error": s.error_details}
+                           for s in db.scalars(select(StageRun).where(StageRun.job_id == job.id).order_by(StageRun.attempt)).all()],
+            },
+            "qc": None if qc_report is None else {
+                "artifact_id": qc.id, "status": qc_report.get("status"),
+                "overall_score": qc_report.get("overall_score"),
+                "blockers": qc_report.get("blockers") or [],
+                "warnings": qc_report.get("warnings") or [],
+                "evidence": qc_report.get("evidence"),
+            },
+            "approval": None if ap is None else {
+                "decision": ap.decision, "actor": ap.actor, "notes": ap.notes,
+                "revision_id": ap.revision_id, "created_at": ap.created_at,
+            },
+            "exported": None if exported is None else {
+                "artifact_id": exported.id, "path": exported.path, "created_at": exported.created_at,
+            },
+            "lifecycle": lifecycle,
+        })
+    return {"project_id": project.id, "renders": out}
+
+
+@router.get("/artifacts/{artifact_id}/probe")
+def probe_artifact(artifact_id: str, db: Session = Depends(get_db)):
+    """Detailed ffprobe metadata for a review artifact."""
+    import json as _json
+    import shutil as _shutil
+    import subprocess as _subprocess
+    artifact = db.get(Artifact, artifact_id)
+    if artifact is None:
+        raise error(404, "not_found", f"artifact {artifact_id} not found")
+    path = Path(artifact.path)
+    if not path.is_file():
+        raise error(404, "file_missing", f"artifact file missing on disk: {path}")
+    ffprobe = _shutil.which("ffprobe") or "ffprobe"
+    try:
+        proc = _subprocess.run(
+            [ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+            capture_output=True, text=True, timeout=60,
+        )
+        data = _json.loads(proc.stdout or "{}")
+    except Exception as exc:  # noqa: BLE001
+        raise error(500, "probe_failed", str(exc))
+    streams = data.get("streams") or []
+    fmt = data.get("format") or {}
+    video = next((s for s in streams if s.get("codec_type") == "video"), {})
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), {})
+    return {
+        "artifact_id": artifact.id, "type": artifact.type, "revision_id": artifact.revision_id,
+        "path": artifact.path, "size_bytes": path.stat().st_size,
+        "duration_s": round(float(fmt.get("duration") or 0.0), 3),
+        "format_name": fmt.get("format_name") or "",
+        "bit_rate": int(fmt.get("bit_rate") or 0) if str(fmt.get("bit_rate") or "").isdigit() else 0,
+        "width": int(video.get("width") or 0), "height": int(video.get("height") or 0),
+        "vcodec": video.get("codec_name") or "", "pix_fmt": video.get("pix_fmt") or "",
+        "fps": round(float(eval(video.get("avg_frame_rate") or "0/1")) if "/" in str(video.get("avg_frame_rate") or "") else 0.0, 3),
+        "acodec": audio.get("codec_name") or None, "channels": int(audio.get("channels") or 0) if audio else 0,
+        "sample_rate": int(audio.get("sample_rate") or 0) if audio else 0,
     }
 
 

@@ -1,13 +1,56 @@
 """Edit-plan document model (schema v1): track-based timeline per aspect version."""
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Annotated, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-ASPECT_RES: dict[str, tuple[int, int]] = {"9:16": (1080, 1920), "16:9": (1920, 1080)}
-ASPECTS = ("9:16", "16:9")
+ASPECT_RES: dict[str, tuple[int, int]] = {
+    "9:16": (1080, 1920),
+    "16:9": (1920, 1080),
+    "1:1": (1080, 1080),
+}
+ASPECTS = ("9:16", "16:9", "1:1")
+ASPECT_PATTERN = r"^[0-9]{1,2}:[0-9]{1,2}$"
+_ASPECT_RE = re.compile(r"^([0-9]{1,2}):([0-9]{1,2})$")
+
+
+def aspect_resolution(aspect: str) -> tuple[int, int]:
+    """Resolve preset or custom W:H aspect ratio to even output dimensions.
+
+    Presets use 1080p-class canonical resolutions; custom ratios keep a 1080px
+    short edge and derive the long edge (e.g. 4:5 -> 1080x1350, 21:9 -> 2520x1080).
+    """
+    a = str(aspect or "").strip()
+    if a in ASPECT_RES:
+        return ASPECT_RES[a]
+    m = _ASPECT_RE.fullmatch(a)
+    if not m:
+        raise ValueError(f"aspect must be W:H such as 9:16, 16:9, 1:1 or 4:5 (got '{aspect}')")
+    rw, rh = int(m.group(1)), int(m.group(2))
+    if rw < 1 or rh < 1 or rw > 100 or rh > 100:
+        raise ValueError("aspect ratio terms must be between 1 and 100")
+    if rw >= rh:
+        h = 1080
+        w = max(2, int(round(1080 * rw / rh / 2.0) * 2))
+    else:
+        w = 1080
+        h = max(2, int(round(1080 * rh / rw / 2.0) * 2))
+    if w < 240 or h < 240 or w > 7680 or h > 7680:
+        raise ValueError(f"aspect ratio {a} produces unsupported dimensions {w}x{h}")
+    return w, h
+
+
+def is_valid_aspect(aspect: object) -> bool:
+    try:
+        if not isinstance(aspect, str) or not _ASPECT_RE.fullmatch(aspect.strip()):
+            return False
+        aspect_resolution(aspect)
+        return True
+    except ValueError:
+        return False
 TRACK_KINDS = ("video", "overlay", "title", "audio_camera", "audio_music")
 EFFECT_RANGES: dict[str, tuple[float, float, float] | None] = {
     "brightness": (-1.0, 1.0, 0.0),
@@ -18,7 +61,10 @@ EFFECT_RANGES: dict[str, tuple[float, float, float] | None] = {
     "vignette": None,
     "temperature": (-1.0, 1.0, 0.0),
     "sharpen": (0.0, 5.0, 0.0),
+    "crop": (0.0, 0.45, 0.15),
+    "stabilize": None,
 }
+EFFECT_TYPES = tuple(EFFECT_RANGES.keys())
 HEX_COLOR = r"^#[0-9a-fA-F]{6}$"
 CLIP_KIND_FOR_TRACK = {
     "video": "media",
@@ -46,11 +92,12 @@ class Transform(Strict):
 class Transition(Strict):
     type: Literal["fade"] = "fade"
     duration_s: float = Field(default=0.4, ge=0.05, le=5.0)
+    alignment: Literal["center", "start", "end"] = "center"
 
 
 class Effect(Strict):
     id: str = Field(min_length=1, max_length=64)
-    type: Literal["brightness", "contrast", "saturation", "grayscale", "blur", "vignette"]
+    type: Literal["brightness", "contrast", "saturation", "grayscale", "blur", "vignette", "temperature", "sharpen", "crop", "stabilize"]
     params: dict[str, float] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -165,7 +212,7 @@ class Background(Strict):
 
 class PlanDoc(Strict):
     schema_version: Literal[1] = 1
-    aspect: Literal["9:16", "16:9"] = "9:16"
+    aspect: str = Field(default="9:16", pattern=ASPECT_PATTERN)
     width: int = 1080
     height: int = 1920
     fps: int = Field(default=30, ge=1, le=60)
@@ -175,7 +222,7 @@ class PlanDoc(Strict):
 
     @model_validator(mode="after")
     def _validate_doc(self) -> "PlanDoc":
-        w, h = ASPECT_RES[self.aspect]
+        w, h = aspect_resolution(self.aspect)
         self.width, self.height = w, h
         tids: set[str] = set()
         cids: set[str] = set()

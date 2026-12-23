@@ -3,12 +3,13 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import AUDIO_EXTS
 from ..db import get_db
 from ..editor import media_cache
-from ..models import MediaAsset, utcnow_iso
+from ..models import MediaAsset, MusicAsset, utcnow_iso
 from .helpers import error, is_inside
 from .routes_artifacts import _open_shared
 from .routes_projects import get_project_or_404
@@ -45,7 +46,7 @@ def _asset_or_404(db: Session, project, asset_id: str) -> tuple[MediaAsset, Path
     return asset, path
 
 
-def _resolve_music(project, filename: str) -> Path:
+def _resolve_music(project, filename: str, db: Session | None = None) -> Path:
     name = (filename or "").strip()
     if not name or Path(name).name != name or name.startswith(".") or "/" in name or "\\" in name:
         raise error(400, "bad_filename", "invalid music filename")
@@ -53,9 +54,20 @@ def _resolve_music(project, filename: str) -> Path:
         raise error(415, "unsupported_type", "not an audio file")
     music_dir = (Path(project.root_path) / "AUDIO" / "music").resolve()
     path = (music_dir / name).resolve()
-    if not is_inside(path, music_dir) or not path.is_file():
+    if is_inside(path, music_dir) and path.is_file():
+        return path
+    if db is None:
+        from ..db import SessionLocal
+        with SessionLocal() as s:
+            row = s.scalars(select(MusicAsset).where(MusicAsset.project_id == project.id, MusicAsset.name == name).limit(1)).first()
+    else:
+        row = db.scalars(select(MusicAsset).where(MusicAsset.project_id == project.id, MusicAsset.name == name).limit(1)).first()
+    if row is None:
         raise error(404, "not_found", f"music file not found: {name}")
-    return path
+    linked = Path(row.source_path)
+    if not linked.is_file():
+        raise error(404, "file_missing", f"linked music file is missing: {row.source_path}")
+    return linked
 
 
 def _stream(path: Path, request: Request) -> StreamingResponse:
@@ -144,6 +156,21 @@ def media_proxy_status(project_id: str, asset_id: str, db: Session = Depends(get
     return {"needs_proxy": True, **st}
 
 
+@router.post("/media/{asset_id}/proxy/cancel")
+def media_proxy_cancel(project_id: str, asset_id: str, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    _, path = _asset_or_404(db, project, asset_id)
+    cancelled = media_cache.cancel_proxy(asset_id, path)
+    return {"cancelled": bool(cancelled), "status": media_cache.proxy_status(asset_id, path)}
+
+
+@router.post("/media/{asset_id}/proxy/retry")
+def media_proxy_retry(project_id: str, asset_id: str, db: Session = Depends(get_db)):
+    project = get_project_or_404(project_id, db)
+    _, path = _asset_or_404(db, project, asset_id)
+    return media_cache.retry_proxy(asset_id, path)
+
+
 @router.get("/media/{asset_id}/proxy")
 def media_proxy(project_id: str, asset_id: str, request: Request, db: Session = Depends(get_db)):
     project = get_project_or_404(project_id, db)
@@ -163,20 +190,24 @@ def list_music(project_id: str, db: Session = Depends(get_db)):
     if music_dir.is_dir():
         for p in sorted(music_dir.iterdir()):
             if p.is_file() and p.suffix.lower() in AUDIO_EXTS:
-                files.append({"file": p.name, "size_bytes": p.stat().st_size})
+                files.append({"file": p.name, "size_bytes": p.stat().st_size, "linked": False})
+    for row in db.scalars(select(MusicAsset).where(MusicAsset.project_id == project.id).order_by(MusicAsset.name)).all():
+        files.append({"file": row.name, "size_bytes": row.size_bytes, "linked": True,
+                      "duration_s": row.duration_s, "source_path": row.source_path,
+                      "missing": not Path(row.source_path).is_file()})
     return {"files": files}
 
 
 @router.get("/music/{filename}/stream")
 def music_stream(project_id: str, filename: str, request: Request, db: Session = Depends(get_db)):
     project = get_project_or_404(project_id, db)
-    return _stream(_resolve_music(project, filename), request)
+    return _stream(_resolve_music(project, filename, db), request)
 
 
 @router.get("/music/{filename}/waveform")
 def music_waveform(project_id: str, filename: str, db: Session = Depends(get_db)):
     project = get_project_or_404(project_id, db)
-    path = _resolve_music(project, filename)
+    path = _resolve_music(project, filename, db)
     try:
         return media_cache.ensure_waveform(f"music-{filename}", path)
     except Exception as exc:  # noqa: BLE001

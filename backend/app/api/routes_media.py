@@ -4,7 +4,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, UploadFile
+from fastapi import APIRouter, Depends, Query, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -13,15 +13,15 @@ from ..config import AUDIO_EXTS, VIDEO_EXTS, settings
 from ..db import get_db
 from ..editor import media_cache
 from ..media_probe import probe_video_file
-from ..models import Job, MediaAsset, Project, new_id, utcnow_iso
+from ..models import Job, MediaAsset, MusicAsset, Project, new_id, utcnow_iso
+from ..schemas import MediaAssetOut, MediaLinkRequest, MediaRelinkRequest, MusicLinkRequest
+from .helpers import error, is_inside
+from .routes_projects import get_project_or_404
 
 
 def fingerprint_for(path: Path) -> str:
     st = path.stat()
     return f"{st.st_size}-{int(st.st_mtime)}"
-from ..schemas import MediaAssetOut
-from .helpers import error, is_inside
-from .routes_projects import get_project_or_404
 
 router = APIRouter(prefix="/api/projects/{project_id}/media", tags=["media"])
 
@@ -105,7 +105,14 @@ def _resolve_link_source(raw: object) -> Path:
         raise error(400, "source_missing", f"not a file: {text}")
     suffix = resolved.suffix.lower()
     if suffix == ".insv":
-        raise error(415, "raw_insv", ".insv must be reframed to flat MP4 in Insta360 Studio first")
+        try:
+            from ..media_probe import find_insv_pair
+            pair = find_insv_pair(resolved)
+            names = [resolved.name] + list(pair.get("paired_insv") or [])
+            detail = f"paired .insv files detected ({', '.join(names[:4])}); raw .insv must be reframed to a flat MP4 in Insta360 Studio first"
+        except Exception:
+            detail = ".insv must be reframed to flat MP4 in Insta360 Studio first"
+        raise error(415, "raw_insv", detail)
     if suffix not in VIDEO_EXTS:
         raise error(415, "unsupported_type", f"unsupported media type: {suffix}; allowed: {sorted(VIDEO_EXTS)}")
     return resolved
@@ -168,10 +175,10 @@ def _asset_out(asset: MediaAsset, warnings: list[str] | None = None) -> MediaAss
 
 
 @router.post("", status_code=201)
-def import_media(project_id: str, body: dict, db: Session = Depends(get_db)):
+def import_media(project_id: str, body: MediaLinkRequest, db: Session = Depends(get_db)):
     """Register an existing original file in place (no copy, no move)."""
     project = get_project_or_404(project_id, db)
-    src = _resolve_link_source((body or {}).get("source_path"))
+    src = _resolve_link_source(body.source_path)
     return _finalize_linked(db, project, src).model_dump()
 
 
@@ -181,7 +188,14 @@ def upload_footage(project_id: str, file: UploadFile, db: Session = Depends(get_
     original_name = Path(file.filename or "clip").name
     suffix = Path(original_name).suffix.lower()
     if suffix == ".insv":
-        raise error(415, "raw_insv", ".insv must be reframed to flat MP4 in Insta360 Studio first")
+        try:
+            from ..media_probe import find_insv_pair
+            pair = find_insv_pair(resolved)
+            names = [resolved.name] + list(pair.get("paired_insv") or [])
+            detail = f"paired .insv files detected ({', '.join(names[:4])}); raw .insv must be reframed to a flat MP4 in Insta360 Studio first"
+        except Exception:
+            detail = ".insv must be reframed to flat MP4 in Insta360 Studio first"
+        raise error(415, "raw_insv", detail)
     if suffix not in VIDEO_EXTS:
         raise error(415, "unsupported_type", f"unsupported media type: {suffix or '(none)'}; allowed: {sorted(VIDEO_EXTS)}")
 
@@ -204,7 +218,12 @@ def upload_footage(project_id: str, file: UploadFile, db: Session = Depends(get_
 
 
 @router.get("")
-def list_media(project_id: str, db: Session = Depends(get_db)):
+def list_media(
+    project_id: str,
+    limit: int | None = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+):
     project = get_project_or_404(project_id, db)
     rows = db.scalars(
         select(MediaAsset).where(MediaAsset.project_id == project.id).order_by(MediaAsset.created_at)
@@ -228,7 +247,12 @@ def list_media(project_id: str, db: Session = Depends(get_db)):
         out.append(_asset_out(a).model_dump())
     if dirty:
         db.commit()
-    return {"assets": out}
+    total = len(out)
+    if limit is not None:
+        out = out[offset:offset + limit]
+    elif offset:
+        out = out[offset:]
+    return {"assets": out, "total": total, "offset": offset, "limit": limit}
 
 
 @router.post("/music", status_code=201)
@@ -283,13 +307,13 @@ def _compare_replacement(asset: MediaAsset, src: Path):
 
 
 @router.post("/{asset_id}/relink/validate")
-def validate_relink(project_id: str, asset_id: str, body: dict, db: Session = Depends(get_db)):
+def validate_relink(project_id: str, asset_id: str, body: MediaRelinkRequest, db: Session = Depends(get_db)):
     """Dry-run relink validation: probe replacement and report metadata comparison."""
     project = get_project_or_404(project_id, db)
     asset = db.get(MediaAsset, asset_id)
     if asset is None or asset.project_id != project.id:
         raise error(404, "not_found", f"media asset {asset_id} not found in this project")
-    src = _resolve_link_source((body or {}).get("source_path"))
+    src = _resolve_link_source(body.source_path)
     entry, warnings, old, mismatches = _compare_replacement(asset, src)
     return {
         "ok": len(mismatches) == 0,
@@ -329,7 +353,7 @@ def reveal_media(project_id: str, asset_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/{asset_id}/relink")
-def relink_media(project_id: str, asset_id: str, body: dict, db: Session = Depends(get_db)):
+def relink_media(project_id: str, asset_id: str, body: MediaRelinkRequest, db: Session = Depends(get_db)):
     """Point a missing asset at its moved/renamed original (keeps asset id)."""
     project = get_project_or_404(project_id, db)
     asset = db.get(MediaAsset, asset_id)
@@ -343,7 +367,7 @@ def relink_media(project_id: str, asset_id: str, body: dict, db: Session = Depen
             409, "job_active",
             f"project has an active job ({active.id}, {active.status}); cancel it before relinking media",
         )
-    src = _resolve_link_source((body or {}).get("source_path"))
+    src = _resolve_link_source(body.source_path)
     entry, warnings, old, mismatches = _compare_replacement(asset, src)
     if mismatches:
         raise error(
@@ -363,6 +387,10 @@ def relink_media(project_id: str, asset_id: str, body: dict, db: Session = Depen
     db.commit()
     db.refresh(asset)
     _warm_preview_proxy(asset, entry)
+    try:
+        media_cache.warm_derivatives(asset.id, src, entry)
+    except Exception:
+        pass
     return _asset_out(asset, warnings).model_dump()
 
 
@@ -402,3 +430,53 @@ def delete_media(project_id: str, asset_id: str, db: Session = Depends(get_db)):
         if not rescan.ok:
             raise error(500, "rescan_failed", f"project_state rescan exited {rescan.returncode}\n{rescan.output[-1500:]}")
     return {"deleted_id": asset_id, "filename": filename, "original_kept": mode == "linked"}
+
+
+@router.post("/music/link", status_code=201)
+def link_music(project_id: str, body: MusicLinkRequest, db: Session = Depends(get_db)):
+    """Direct-reference an existing local audio file as project music (no copy)."""
+    project = get_project_or_404(project_id, db)
+    raw = str(body.source_path or "").strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        raw = raw[1:-1].strip()
+    if not raw:
+        raise error(400, "missing_source_path", "source_path is required")
+    cand = Path(raw).expanduser()
+    if not cand.is_absolute():
+        raise error(400, "source_not_absolute", "provide the absolute path of the original audio file")
+    try:
+        src = cand.resolve(strict=True)
+    except FileNotFoundError:
+        raise error(400, "source_missing", f"file not found: {raw}")
+    except OSError as exc:
+        raise error(400, "source_unreadable", f"could not read {raw}: {exc}")
+    if not src.is_file():
+        raise error(400, "source_missing", f"not a file: {raw}")
+    suffix = src.suffix.lower()
+    if suffix not in AUDIO_EXTS:
+        raise error(415, "unsupported_type", f"unsupported audio type: {suffix}; allowed: {sorted(AUDIO_EXTS)}")
+    duration = media_cache.probe_duration(src)
+    if duration <= 0.01:
+        raise error(415, "invalid_media", "could not read an audio stream from this file")
+    # Unique display filename across local AUDIO/music files and linked music rows
+    music_dir = Path(project.root_path) / "AUDIO" / "music"
+    taken = set()
+    if music_dir.is_dir():
+        taken.update(p.name for p in music_dir.iterdir() if p.is_file())
+    taken.update(db.scalars(select(MusicAsset.name).where(MusicAsset.project_id == project.id)).all())
+    base = src.stem
+    name = f"{base}{suffix}"
+    n = 1
+    while name in taken:
+        name = f"{base}-{n}{suffix}"
+        n += 1
+    row = MusicAsset(
+        id=new_id(), project_id=project.id, name=name, source_path=str(src),
+        fingerprint=fingerprint_for(src), size_bytes=src.stat().st_size,
+        duration_s=round(duration, 3),
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {"filename": name, "file": name, "managed_path": str(src), "size_bytes": row.size_bytes,
+            "duration_s": row.duration_s, "linked": True}

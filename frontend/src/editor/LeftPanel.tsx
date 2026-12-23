@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
 import type { AssetAnalysis, MediaAsset, MusicFile } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog'
+import { fmtBytes } from '../lib/aggregate'
 import { Waveform } from './MediaBits'
 import type { Effect, MediaClip, PlanDoc, TitleClip, TitleStyle } from './types'
 import {
@@ -40,13 +41,14 @@ interface LeftPanelProps {
   onAddMusicAtPlayhead: (file: string) => void
   musicDur: Record<string, number>
   onMusicDuration: (file: string, dur: number) => void
+  onLinkMusic?: (path: string) => Promise<boolean>
   doc: PlanDoc
   selectedClipId: string | null
   onSelectClip: (clipId: string) => void
   onAddTitle: () => void
   onUpdateTitle: (clipId: string, patch: Record<string, unknown>, label: string) => void
   onDeleteSelected: () => void
-  onTransition: (clipId: string, edge: 'in' | 'out', enabled: boolean, duration: number) => void
+  onTransition: (clipId: string, edge: 'in' | 'out' | 'between', enabled: boolean, duration: number, alignment?: 'center' | 'start' | 'end') => void
   onAddEffect: (clipId: string, type: string, value: number) => void
   onUpdateEffect: (clipId: string, effectId: string, value: number) => void
   onRemoveEffect: (clipId: string, effectId: string) => void
@@ -231,6 +233,8 @@ function MediaTab(props: LeftPanelProps) {
   const [relinkPath, setRelinkPath] = useState('')
   const [relinkBusy, setRelinkBusy] = useState(false)
   const [relinkError, setRelinkError] = useState('')
+  const [relinkCheck, setRelinkCheck] = useState<Awaited<ReturnType<typeof api.validateRelink>> | null>(null)
+  const [previewAsset, setPreviewAsset] = useState<MediaAsset | null>(null)
   const [analysisOpen, setAnalysisOpen] = useState<string | null>(null)
   const [analysis, setAnalysis] = useState<Record<string, AssetAnalysis | 'loading' | { error: string }>>({})
   const fileRef = useRef<HTMLInputElement | null>(null)
@@ -283,6 +287,7 @@ function MediaTab(props: LeftPanelProps) {
     setRelinkAsset(asset)
     setRelinkPath('')
     setRelinkError('')
+    setRelinkCheck(null)
   }
 
   const submitRelink = async () => {
@@ -291,7 +296,11 @@ function MediaTab(props: LeftPanelProps) {
     setRelinkError('')
     try {
       const check = await api.validateRelink(projectId, relinkAsset.id, relinkPath.trim())
-      if (!check.matches) throw new Error('Replacement does not match: ' + check.mismatches.join('; '))
+      setRelinkCheck(check)
+      if (!check.matches) {
+        setRelinkError('Replacement does not match the registered clip - refusing to substitute another file.')
+        return
+      }
       const updated = await onRelinkAsset(relinkAsset.id, relinkPath.trim())
       if (updated) {
         setRelinkAsset(null)
@@ -397,7 +406,7 @@ function MediaTab(props: LeftPanelProps) {
                       <span className="nle-missing-label">Original missing</span>
                     ) : (
                       <>
-                        <img src={`${api.mediaThumbUrl(projectId, a.id, Math.min(1, Math.max(0.2, dur / 3)))}&v=${encodeURIComponent(a.managed_path)}`} alt="" draggable={false} loading="lazy" />
+                        <img src={`${api.mediaThumbUrl(projectId, a.id, Math.min(1, Math.max(0.2, dur / 3)))}&v=${encodeURIComponent(a.managed_path)}`} alt="" draggable={false} loading="lazy" onClick={() => setPreviewAsset(a)} style={{ cursor: 'pointer' }} title="Preview source" />
                         {dur > 0 && <span className="nle-media-dur">{fmtTime(dur)}</span>}
                         <span className={`nle-src-badge ${a.linked ? 'linked' : 'copy'}`} title={a.linked ? 'Linked original (referenced in place)' : 'Uploaded copy in this project'}>
                           {a.linked ? 'LINKED' : 'UPLOAD'}
@@ -484,6 +493,26 @@ function MediaTab(props: LeftPanelProps) {
           })}
         </div>
       )}
+      {previewAsset && (
+        <div className="nle-media-preview">
+          <div className="nle-media-preview-head">
+            <strong title={previewAsset.managed_path}>{previewAsset.filename}</strong>
+            <button type="button" className="nle-mini-btn" onClick={() => setPreviewAsset(null)} aria-label="Close source preview">x</button>
+          </div>
+          <video
+            key={`${previewAsset.id}-${previewAsset.managed_path}`}
+            controls
+            preload="metadata"
+            src={String(previewAsset.probe?.vcodec || '').toLowerCase() === 'hevc' || !['h264','vp8','vp9','av1'].includes(String(previewAsset.probe?.vcodec || '').toLowerCase())
+              ? api.mediaProxyUrl(projectId, previewAsset.id)
+              : api.mediaStreamUrl(projectId, previewAsset.id)}
+          />
+          <div className="nle-media-preview-meta">
+            {previewAsset.probe ? `${previewAsset.probe.width}x${previewAsset.probe.height} | ${String(previewAsset.probe.vcodec || '').toUpperCase()} | ${Number(previewAsset.probe.fps || 0).toFixed(0)}fps | ${Number(previewAsset.probe.duration || 0).toFixed(1)}s` : 'no probe'}
+            {' | '}{previewAsset.linked ? 'LINKED original' : 'uploaded copy'}
+          </div>
+        </div>
+      )}
       {relinkAsset && (
         <ConfirmDialog
           title={`Relink '${relinkAsset.filename}'`}
@@ -512,7 +541,7 @@ function MediaTab(props: LeftPanelProps) {
             className="nle-relink-input"
             placeholder="D:\Footage\ride.mp4"
             value={relinkPath}
-            onChange={(e) => setRelinkPath(e.target.value)}
+            onChange={(e) => { setRelinkPath(e.target.value); setRelinkCheck(null); setRelinkError('') }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault()
@@ -522,6 +551,21 @@ function MediaTab(props: LeftPanelProps) {
             aria-label="New path to the original video"
             autoFocus
           />
+          {relinkCheck && (
+            <div className={`library-compare ${relinkCheck.matches ? 'ok' : 'bad'}`}>
+              <strong>{relinkCheck.matches ? 'Replacement matches the registered clip.' : 'Replacement does NOT match:'}</strong>
+              {!relinkCheck.matches && <ul>{relinkCheck.mismatches.map((m) => <li key={m}>{m}</li>)}</ul>}
+              <table>
+                <thead><tr><th></th><th>Registered</th><th>New file</th></tr></thead>
+                <tbody>
+                  <tr><td>Duration</td><td>{String(relinkCheck.old.duration ?? '-')}s</td><td>{String(relinkCheck.new.duration ?? '-')}s</td></tr>
+                  <tr><td>Resolution</td><td>{relinkCheck.old.width}x{relinkCheck.old.height}</td><td>{relinkCheck.new.width}x{relinkCheck.new.height}</td></tr>
+                  <tr><td>Codec</td><td>{relinkCheck.old.vcodec || '-'}</td><td>{relinkCheck.new.vcodec || '-'}</td></tr>
+                  <tr><td>Size</td><td>{fmtBytes(relinkCheck.old.size_bytes)}</td><td>{fmtBytes(relinkCheck.new.size_bytes)}</td></tr>
+                </tbody>
+              </table>
+            </div>
+          )}
         </ConfirmDialog>
       )}
     </div>
@@ -532,12 +576,16 @@ function MusicRow({
   projectId,
   file,
   sizeBytes,
+  linked,
+  missing,
   onAdd,
   onDuration,
 }: {
   projectId: string
   file: string
   sizeBytes: number
+  linked?: boolean
+  missing?: boolean
   onAdd: () => void
   onDuration: (dur: number) => void
 }) {
@@ -589,7 +637,7 @@ function MusicRow({
         <Waveform url={api.musicWaveformUrl(projectId, file)} inS={0} durationS={dur ?? 30} color="#43e08a" />
       </div>
       <div className="nle-music-meta">
-        <span className="nle-media-name">{file}</span>
+        <span className="nle-media-name">{file}{linked ? ' ? linked' : ''}{missing ? ' ? missing' : ''}</span>
         <span className="nle-muted nle-tiny">
           {dur != null ? fmtTime(dur) : `${(sizeBytes / 1e6).toFixed(1)} MB`}
         </span>
@@ -601,14 +649,25 @@ function MusicRow({
 }
 
 function AudioTab(props: LeftPanelProps) {
-  const { projectId, musicFiles, uploadingMusic, onUploadMusic, onAddMusicAtPlayhead, onMusicDuration, doc, selectedClipId } = props
+  const { projectId, musicFiles, uploadingMusic, onUploadMusic, onAddMusicAtPlayhead, onMusicDuration, doc, selectedClipId, onLinkMusic } = props
   const fileRef = useRef<HTMLInputElement | null>(null)
+  const [showLink, setShowLink] = useState(false)
+  const [linkPath, setLinkPath] = useState('')
+  const [linkBusy, setLinkBusy] = useState(false)
+  const submitLink = async () => {
+    if (!onLinkMusic || !linkPath.trim() || linkBusy) return
+    setLinkBusy(true)
+    const ok = await onLinkMusic(linkPath.trim())
+    setLinkBusy(false)
+    if (ok) { setLinkPath(''); setShowLink(false) }
+  }
   return (
     <div className="nle-panel">
       <div className="nle-panel-actions">
         <button type="button" className="nle-primary-btn" onClick={() => fileRef.current?.click()} disabled={uploadingMusic}>
-          {uploadingMusic ? 'Uploading…' : '↑ Upload Music'}
+          {uploadingMusic ? 'Uploading...' : '? Upload Music'}
         </button>
+        <button type="button" className="nle-ghost-btn" onClick={() => setShowLink((v) => !v)} title="Reference an existing audio file in place ? no copy">Link Music File</button>
         <input
           ref={fileRef}
           type="file"
@@ -621,6 +680,23 @@ function AudioTab(props: LeftPanelProps) {
           }}
         />
       </div>
+      {showLink && (
+        <div className="nle-path-box">
+          <div className="nle-path-row">
+            <input
+              placeholder="D:\Music\track.mp3"
+              value={linkPath}
+              onChange={(e) => setLinkPath(e.target.value)}
+              aria-label="Path to existing audio file"
+              onKeyDown={(e) => { if (e.key === 'Enter') void submitLink() }}
+            />
+            <button type="button" className="nle-small-btn" disabled={linkBusy || !linkPath.trim()} onClick={() => void submitLink()}>
+              {linkBusy ? '…' : 'Link'}
+            </button>
+          </div>
+          <p className="nle-link-hint">Links the original audio file in place — no copy, no project AUDIO folder needed.</p>
+        </div>
+      )}
       <p className="nle-drop-hint">…or drag &amp; drop audio files anywhere in this panel to upload them.</p>
       {musicFiles.length === 0 ? (
         <p className="nle-hint">No music uploaded yet. Add a licensed or commercial track, then drag it to the Music track or click “Add”.</p>
@@ -632,6 +708,8 @@ function AudioTab(props: LeftPanelProps) {
               projectId={projectId}
               file={m.file}
               sizeBytes={m.size_bytes}
+              linked={m.linked}
+              missing={m.missing}
               onAdd={() => onAddMusicAtPlayhead(m.file)}
               onDuration={(d) => onMusicDuration(m.file, d)}
             />
@@ -866,9 +944,12 @@ function TransitionsTab(props: LeftPanelProps) {
   const selected = findClip(doc, selectedClipId)
   const clip = selected && selected.clip.kind === 'media' ? (selected.clip as MediaClip) : null
   const [dur, setDur] = useState(0.5)
+  const [alignment, setAlignment] = useState<'center' | 'start' | 'end'>('center')
   useEffect(() => {
     if (!clip) return
-    setDur(clip.transition_in?.duration_s ?? clip.transition_out?.duration_s ?? 0.5)
+    const tr = clip.transition_in ?? clip.transition_out
+    setDur(tr?.duration_s ?? 0.5)
+    setAlignment(tr?.alignment ?? 'center')
   }, [clip?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!clip) {
@@ -880,13 +961,18 @@ function TransitionsTab(props: LeftPanelProps) {
   }
   const hasIn = Boolean(clip.transition_in)
   const hasOut = Boolean(clip.transition_out)
+  const ordered = findClip(doc, clip.id)?.track.clips.slice().sort((a, b) => a.timeline_start_s - b.timeline_start_s) ?? []
+  const pos = ordered.findIndex((c) => c.id === clip.id)
+  const hasNext = pos >= 0 && pos + 1 < ordered.length
+  const hasBetween = hasOut && hasNext && Boolean((ordered[pos + 1] as MediaClip).transition_in)
   const maxDur = Math.max(0.3, Math.min(1.5, clip.duration_s / 2))
   const safeDur = Math.min(dur, maxDur)
   const setDuration = (d: number) => {
     setDur(d)
     const clamped = Math.min(d, maxDur)
-    if (hasIn) onTransition(clip.id, 'in', true, clamped)
-    if (hasOut) onTransition(clip.id, 'out', true, clamped)
+    if (hasIn) onTransition(clip.id, 'in', true, clamped, alignment)
+    if (hasOut) onTransition(clip.id, 'out', true, clamped, alignment)
+    if (hasBetween) onTransition(clip.id, 'between', true, clamped, alignment)
   }
   return (
     <div className="nle-panel">
@@ -899,7 +985,7 @@ function TransitionsTab(props: LeftPanelProps) {
           <button
             type="button"
             className={`nle-small-btn ${hasIn ? 'active' : ''}`}
-            onClick={() => onTransition(clip.id, 'in', !hasIn, safeDur)}
+            onClick={() => onTransition(clip.id, 'in', !hasIn, safeDur, alignment)}
           >
             {hasIn ? 'On · remove' : 'Add fade in'}
           </button>
@@ -912,7 +998,7 @@ function TransitionsTab(props: LeftPanelProps) {
           <button
             type="button"
             className={`nle-small-btn ${hasOut ? 'active' : ''}`}
-            onClick={() => onTransition(clip.id, 'out', !hasOut, safeDur)}
+            onClick={() => onTransition(clip.id, 'out', !hasOut, safeDur, alignment)}
           >
             {hasOut ? 'On · remove' : 'Add fade out'}
           </button>
@@ -927,7 +1013,20 @@ function TransitionsTab(props: LeftPanelProps) {
           ))}
         </select>
       </label>
-      <p className="nle-hint">Only fade transitions are supported by the renderer in this version.</p>
+      <label className="nle-field"><span>Alignment</span>
+        <select value={alignment} onChange={(e) => setAlignment(e.target.value as 'center' | 'start' | 'end')}>
+          <option value="center">Center</option><option value="start">Start</option><option value="end">End</option>
+        </select>
+      </label>
+      {hasNext && (
+        <div className="nle-tx-card">
+          <div className="nle-tx-head"><span>Between this clip and next</span>
+            <button type="button" className={`nle-mini-btn ${hasBetween ? 'on' : ''}`} onClick={() => onTransition(clip.id, 'between', !hasBetween, safeDur, alignment)}>{hasBetween ? 'On' : 'Off'}</button>
+          </div>
+          <p className="nle-hint">Applies the fade out to this clip and fade in to the adjacent next clip on this track.</p>
+        </div>
+      )}
+      <p className="nle-hint">Fade transitions are supported (in, out and between adjacent clips).</p>
     </div>
   )
 }

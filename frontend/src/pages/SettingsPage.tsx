@@ -36,6 +36,7 @@ interface Draft {
   api_key: string
   timeout_s: number
   max_retries: number
+  supports_vision: boolean
 }
 
 interface HealthLite {
@@ -59,10 +60,10 @@ export default function SettingsPage() {
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [defaultAspect, setDefaultAspect] = useState<'16:9' | '9:16'>(() => {
+  const [defaultAspect, setDefaultAspect] = useState<string>(() => {
     try {
       const saved = window.localStorage.getItem(ASPECT_KEY)
-      return saved === '16:9' || saved === '9:16' ? saved : '9:16'
+      return saved || '9:16'
     } catch {
       return '9:16'
     }
@@ -76,7 +77,7 @@ export default function SettingsPage() {
       setDrafts((prev) => {
         const next: Record<string, Draft> = { ...prev }
         for (const p of body.providers) {
-          if (!next[p.id]) next[p.id] = { base_url: p.base_url, model: p.model, enabled: p.enabled, api_key: '', timeout_s: p.timeout_s ?? 60, max_retries: p.max_retries ?? 1 }
+          if (!next[p.id]) next[p.id] = { base_url: p.base_url, model: p.model, enabled: p.enabled, api_key: '', timeout_s: p.timeout_s ?? 60, max_retries: p.max_retries ?? 1, supports_vision: p.supports_vision !== false }
         }
         return next
       })
@@ -95,7 +96,7 @@ export default function SettingsPage() {
       .catch(() => {})
   }, [])
 
-  function setAspect(v: '16:9' | '9:16') {
+  function setAspect(v: string) {
     setDefaultAspect(v)
     try {
       window.localStorage.setItem(ASPECT_KEY, v)
@@ -121,6 +122,7 @@ export default function SettingsPage() {
         enabled: d.enabled,
         timeout_s: d.timeout_s,
         max_retries: d.max_retries,
+        supports_vision: d.supports_vision,
       } as Record<string, unknown>
       if (d.api_key.trim()) body.api_key = d.api_key.trim()
       await api.saveProvider(p.id, body as any)
@@ -294,11 +296,15 @@ export default function SettingsPage() {
                   <label className="editor-field">Theme
                     <select value={appSettings.general?.theme || 'Dark cinematic'} onChange={(e) => void saveAppSection('general', { theme: e.target.value })}>
                       <option value="Dark cinematic">Dark cinematic</option>
+                      <option value="Midnight blue">Midnight blue</option>
+                      <option value="High contrast">High contrast</option>
                     </select>
                   </label>
                   <label className="editor-field">Accent
                     <select value={appSettings.general?.accent || 'Purple'} onChange={(e) => void saveAppSection('general', { accent: e.target.value })}>
                       <option value="Purple">Purple</option>
+                      <option value="Teal">Teal</option>
+                      <option value="Amber">Amber</option>
                     </select>
                   </label>
                   <label className="check"><input type="checkbox" checked={appSettings.general?.autosave !== false} onChange={(e) => void saveAppSection('general', { autosave: e.target.checked })} /> Autosave timeline edits</label>
@@ -307,6 +313,7 @@ export default function SettingsPage() {
                     <select value={appSettings.general?.startup_behavior || 'home'} onChange={(e) => void saveAppSection('general', { startup_behavior: e.target.value })}>
                       <option value="home">Open Home / Production Overview</option>
                       <option value="projects">Open Projects</option>
+                      <option value="last">Reopen last project</option>
                     </select>
                   </label>
                   <label className="editor-field">Default project-data folder
@@ -321,9 +328,10 @@ export default function SettingsPage() {
               </div>
               <label className="editor-field">
                 Default preview aspect
-                <select value={defaultAspect} onChange={(e) => setAspect(e.target.value as '16:9' | '9:16')}>
+                <select value={defaultAspect} onChange={(e) => { setAspect(e.target.value); void saveAppSection('editor', { default_aspect: e.target.value }) }}>
                   <option value="9:16">9:16 (Vertical)</option>
                   <option value="16:9">16:9 (Landscape)</option>
+                  <option value="1:1">1:1 (Square)</option>
                 </select>
               </label>
               <p className="muted small" style={{ marginTop: 8 }}>
@@ -351,7 +359,7 @@ export default function SettingsPage() {
             <div className="set-grid">
               <label className="editor-field">Default aspect
                 <select value={appSettings.editor?.default_aspect || '9:16'} onChange={(e) => void saveAppSection('editor', { default_aspect: e.target.value })}>
-                  <option value="9:16">9:16 Vertical</option><option value="16:9">16:9 Landscape</option>
+                  <option value="9:16">9:16 Vertical</option><option value="16:9">16:9 Landscape</option><option value="1:1">1:1 Square</option>
                 </select>
               </label>
               <label className="editor-field">Default FPS
@@ -414,7 +422,20 @@ export default function SettingsPage() {
                 <option value="never">Never create proxy</option>
               </select>
             </label>
-            <p className="muted small">Cache location is managed by STUDIO_DATA_DIR/backend data. Existing media files are never cleared here.</p>
+            <label className="editor-field">Cache root folder
+              <input
+                key={cacheInfo?.root || appSettings.storage?.cache_dir || ''}
+                defaultValue={appSettings.storage?.cache_dir || cacheInfo?.root || ''}
+                onBlur={(e) => {
+                  const value = e.target.value.trim()
+                  if (!value) return
+                  if (value === (appSettings.storage?.cache_dir || cacheInfo?.root)) return
+                  void saveAppSection('storage', { cache_dir: value }).then(() => api.getCacheInfo().then(setCacheInfo).catch(() => {}))
+                }}
+                aria-label="Cache root folder"
+              />
+            </label>
+            <p className="muted small">Changing cache root only affects newly generated thumbnails, waveforms, proxies and analysis; source media is never touched.</p>
           </section>
         </div>
       )}
@@ -441,7 +462,7 @@ export default function SettingsPage() {
                 <input type="number" min={1} max={4} value={appSettings.performance?.max_proxy_jobs ?? 1} onChange={(e) => void saveAppSection('performance', { max_proxy_jobs: Number(e.target.value) })} />
               </label>
             </div>
-            <p className="muted small">Encoder preference is saved for diagnostics/policy. Current proxy generation uses GPU when available with automatic CPU fallback.</p>
+            <p className="muted small">Encoder preference, proxy height and proxy concurrency are applied to media_cache proxy generation. Max parallel jobs controls the render worker pool after backend restart (1-4); one active job per project remains enforced.</p>
           </section>
         </div>
       )}
@@ -467,7 +488,7 @@ export default function SettingsPage() {
                 </select>
               </label>
             </div>
-            <p className="muted small">Supported import codecs/extensions follow VIDEO_EXTS (.mp4 .mov .m4v .mkv .webm). Raw .insv is rejected with reframe guidance; full 360 reframing/SDK is not claimed. Ace Pro letterbox metadata is probed and shown in analysis.</p>
+            <p className="muted small">Supported import codecs/extensions follow VIDEO_EXTS (.mp4 .mov .m4v .mkv .webm). Adjacent paired .insv files are detected as metadata (shown in probe/analysis warnings); raw .insv is rejected with explicit Insta360 Studio reframe guidance. Full in-app 360 reframing/SDK is not claimed. Ace Pro profile/bitrate/rotation/audio-stream metadata is probed and shown in analysis.</p>
           </section>
         </div>
       )}
@@ -586,6 +607,14 @@ export default function SettingsPage() {
                     <label className="check">
                       <input
                         type="checkbox"
+                        checked={d.supports_vision}
+                        onChange={(e) => setDraft(p.id, { supports_vision: e.target.checked })}
+                      />
+                      supports vision (image input)
+                    </label>
+                    <label className="check">
+                      <input
+                        type="checkbox"
                         checked={d.enabled}
                         onChange={(e) => setDraft(p.id, { enabled: e.target.checked })}
                       />
@@ -684,6 +713,29 @@ export default function SettingsPage() {
               <a className="secondary btn-xs" href="/api/health/diagnostics" target="_blank" rel="noreferrer">Open diagnostics JSON</a>
               <a className="secondary btn-xs" href="/api/settings/app" target="_blank" rel="noreferrer">Open app settings JSON</a>
             </div>
+            {appSettings && (
+              <div style={{ marginTop: 12 }}>
+                <div className="set-grid">
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={appSettings.advanced?.debug_mode === true}
+                      onChange={(e) => void saveAppSection('advanced', { debug_mode: e.target.checked })}
+                    /> Debug mode (show raw job/AI diagnostics)
+                  </label>
+                  {['export', 'linked_media', 'sse_progress', 'settings_cache', 'music_link', 'new_aspects'].map((flag) => (
+                    <label key={flag} className="check">
+                      <input
+                        type="checkbox"
+                        checked={appSettings.advanced?.feature_flags?.[flag] !== false}
+                        onChange={(e) => void saveAppSection('advanced', { feature_flags: { ...(appSettings.advanced?.feature_flags || {}), [flag]: e.target.checked } })}
+                      /> Feature flag: {flag}
+                    </label>
+                  ))}
+                </div>
+                <p className="muted small">Feature flags and debug mode are persisted in app settings and exposed in the diagnostics JSON.</p>
+              </div>
+            )}
           </section>
         </>
       )}

@@ -1,9 +1,10 @@
-export type Aspect = '9:16' | '16:9'
+export type Aspect = string
 export type TrackKind = 'video' | 'overlay' | 'title' | 'audio_camera' | 'audio_music'
 
 export interface Transition {
   type: 'fade'
   duration_s: number
+  alignment?: 'center' | 'start' | 'end'
 }
 
 export interface Effect {
@@ -345,6 +346,8 @@ export const EFFECT_DEFS: {
   { type: 'vignette', label: 'Vignette', hasValue: false, min: 0, max: 1, step: 1, default: 0 },
   { type: 'temperature', label: 'Temperature', hasValue: true, min: -1, max: 1, step: 0.02, default: 0.1 },
   { type: 'sharpen', label: 'Sharpen', hasValue: true, min: 0, max: 5, step: 0.1, default: 1 },
+  { type: 'crop', label: 'Crop', hasValue: true, min: 0, max: 0.45, step: 0.01, default: 0.15 },
+  { type: 'stabilize', label: 'Stabilize', hasValue: false, min: 0, max: 1, step: 1, default: 0 },
 ]
 
 export function effectValue(fx: Effect): number {

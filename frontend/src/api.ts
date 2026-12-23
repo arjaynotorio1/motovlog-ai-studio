@@ -38,7 +38,7 @@ export interface Project {
   root_path: string
   archived_at?: string | null
   settings?: Record<string, unknown>
-  active_aspect?: '9:16' | '16:9'
+  active_aspect?: string
   created_at: string
   updated_at: string
   suite?: {
@@ -52,7 +52,7 @@ export interface Project {
 
 export interface ProxyStatus {
   needs_proxy: boolean
-  state: 'not_needed' | 'missing' | 'queued' | 'running' | 'ready' | 'failed'
+  state: 'not_needed' | 'missing' | 'queued' | 'running' | 'ready' | 'failed' | 'cancelled'
   progress: number
   error?: string | null
 }
@@ -96,6 +96,7 @@ export interface Job {
   error: string | null
   revision_id?: number | null
   progress?: number
+  outputs?: Record<string, unknown> | null
   stages: StageRun[]
 }
 
@@ -200,6 +201,10 @@ export interface ChatExecuteResult {
 export interface MusicFile {
   file: string
   size_bytes: number
+  linked?: boolean
+  duration_s?: number
+  source_path?: string
+  missing?: boolean
 }
 
 export interface WaveformData {
@@ -292,11 +297,55 @@ export const api = {
   revealMedia: (projectId: string, assetId: string) =>
     request<{ revealed: boolean; path: string }>(`/api/projects/${projectId}/media/${assetId}/reveal`, { method: 'POST' }),
   listMedia: (projectId: string) =>
-    request<{ assets: MediaAsset[] }>(`/api/projects/${projectId}/media`),
+    request<{ assets: MediaAsset[]; total?: number }>(`/api/projects/${projectId}/media`),
+  mediaLibrary: (params: {
+    project_id?: string; q?: string; codec?: string; source?: string; resolution?: string;
+    missing_only?: boolean; min_duration?: number; max_duration?: number; limit?: number; offset?: number;
+  }) => {
+    const sp = new URLSearchParams()
+    for (const [k, v] of Object.entries(params)) {
+      if (v === undefined || v === null || v === '' || v === false) continue
+      sp.set(k, String(v))
+    }
+    return request<{
+      items: { asset: MediaAsset; project: { id: string; name: string; platform: string } }[]
+      total: number
+      limit: number
+      offset: number
+      next_offset: number
+      facets: {
+        codecs: string[]
+        resolutions: string[]
+        projects: { id: string; name: string }[]
+        missing: number
+        linked: number
+        copy: number
+      }
+    }>(`/api/media/library?${sp.toString()}`)
+  },
+  scanMediaAvailability: () =>
+    request<{ scanned: number; missing: number; restored: number }>('/api/media/availability/scan', { method: 'POST' }),
+  getRenderHistory: (projectId: string) =>
+    request<{ project_id: string; renders: Record<string, any>[] }>(`/api/projects/${projectId}/render-history`),
   deleteMedia: (projectId: string, assetId: string) =>
     request<{ deleted_id: string; filename: string; original_kept?: boolean }>(`/api/projects/${projectId}/media/${assetId}`, {
       method: 'DELETE',
     }),
+  linkMusic: (projectId: string, sourcePath: string) =>
+    request<{ filename: string; file: string; managed_path: string; size_bytes: number; duration_s: number; linked: boolean }>(
+      `/api/projects/${projectId}/media/music/link`,
+      { method: 'POST', body: JSON.stringify({ source_path: sourcePath }) },
+    ),
+  cancelProxy: (projectId: string, assetId: string) =>
+    request<{ cancelled: boolean; status?: ProxyStatus }>(`/api/projects/${projectId}/media/${assetId}/proxy/cancel`, { method: 'POST' }),
+  retryProxy: (projectId: string, assetId: string) =>
+    request<ProxyStatus>(`/api/projects/${projectId}/media/${assetId}/proxy/retry`, { method: 'POST' }),
+  artifactProbe: (artifactId: string) =>
+    request<{
+      artifact_id: string; type: string; revision_id?: number | null; path: string; size_bytes: number;
+      duration_s: number; format_name: string; bit_rate: number; width: number; height: number;
+      vcodec: string; pix_fmt: string; fps: number; acodec?: string | null; channels?: number; sample_rate?: number;
+    }>(`/api/artifacts/${artifactId}/probe`),
   uploadMusic: async (projectId: string, file: File): Promise<{ filename: string; managed_path: string; size_bytes: number }> => {
     const form = new FormData()
     form.append('file', file)
@@ -364,7 +413,7 @@ export const api = {
     request<{ providers: Provider[]; secret_backend: string }>('/api/settings/providers'),
   saveProvider: (
     id: string,
-    body: { base_url?: string; model?: string; enabled?: boolean; api_key?: string; clear_key?: boolean },
+    body: { base_url?: string; model?: string; enabled?: boolean; api_key?: string; clear_key?: boolean; timeout_s?: number; max_retries?: number; supports_vision?: boolean },
   ) => request<Provider>(`/api/settings/providers/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteProviderKey: (id: string) =>
     request<Provider & { key_removed: boolean }>(`/api/settings/providers/${id}/key`, { method: 'DELETE' }),

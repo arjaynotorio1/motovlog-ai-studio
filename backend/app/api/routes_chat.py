@@ -48,6 +48,7 @@ READ tools (auto-run, read-only):
 - {"type":"get_render_report"} -> latest fast-run/timeline reports and output artifacts.
 - {"type":"get_artifacts","limit":15}, {"type":"get_publish_jobs","limit":10}, {"type":"get_health"}, {"type":"get_timeline"}
 - {"type":"get_analysis","asset_id":"<optional>"} -> footage understanding (vision summary, scene cuts).
+- {"type":"find_pauses","asset_id":"<optional>","noise_db":<-60..-10 default -35>,"min_pause_s":<0-5 default 1>} -> silencedetect pause intervals per clip (use to remove long pauses).
 - {"type":"inspect_render","artifact_id":"<optional>","frames":6} -> samples frames of the latest final render, scene cuts, near-duplicate frames, and a vision-model review (use for "why is a scene repeated", "check the final").
 
 AUTO actions (executed immediately):
@@ -71,6 +72,7 @@ AUTO actions (executed immediately):
     {"op":"set_speed","clip_id":<id>,"speed":<0.25-4.0>} (timeline duration stays duration_s; source consumed scales with speed)
   Linked video + camera-audio clips must both be edited (include an op for each clip id). Clips on one track never overlap. Use ONLY ids from the project state.
 - {"type":"undo_timeline","aspect":"<optional 9:16|16:9>"} / {"type":"redo_timeline","aspect":"<optional>"}
+- {"type":"create_montage","asset_ids":["<id>",...],"clip_duration_s":<0.5-20 default 3>,"aspect":"<optional>"} -> build a sequential montage from selected clips (replaces video + camera-audio clips).
 - {"type":"copy_aspect","from":"9:16","to":"16:9"} (or reverse)
 - {"type":"set_active_aspect","aspect":"9:16|16:9"} -> switch the active edit variant without copying
 - {"type":"render_timeline","aspect":"<optional>","platform":"<optional>"} -> queues a deterministic timeline render of that version.
@@ -95,6 +97,7 @@ Rules:
 - Music is referenced by filename from the AUDIO/music list; never invent paths or files.
 - Footage understanding comes from analysis summaries/tool results; if vision is unavailable, say so and do not claim to know what is on screen from the filename.
 - For "is it running?" check get_jobs and get_job_log even if the last state looked finished.
+- For "make a 45-second highlight": call find_pauses, select strong clips, create_montage with calculated clip_duration_s (~45 / number_of_clips, capped by source duration), then trim/refine with edit_timeline and render if asked.
 - A clean flow for "tighten to N seconds": edit_timeline trim ops on the video clip and its linked camera-audio clip -> (if the user asked to render) render_timeline -> render a short final reply."""
 
 
@@ -149,13 +152,12 @@ def _project_context(db: Session, project: Project, provider=None) -> str:
                 lines.append(f"    analysis: unavailable ({type(exc).__name__})")
     else:
         lines.append("No footage registered yet (link an existing original file or upload a clip).")
-    music_dir = Path(project.root_path) / "AUDIO" / "music"
-    if music_dir.is_dir():
-        tracks = sorted(p.name for p in music_dir.iterdir() if p.is_file())
-        if tracks:
-            lines.append("Music files in AUDIO/music (reference by filename in music_file / set_music):")
-            for t in tracks[:10]:
-                lines.append(f"- {t}")
+    from ..editor import service as _music_service
+    tracks = _music_service.music_list(project)
+    if tracks:
+        lines.append("Music tracks available (reference by filename in music_file / set_music):")
+        for t in tracks[:12]:
+            lines.append(f"- {t}")
     lines.extend(agent_tools.timeline_context_lines(db, project))
 
     jobs = db.scalars(
@@ -279,16 +281,26 @@ def chat(project_id: str, body: ChatRequest, db: Session = Depends(get_db)):
 
     while steps < MAX_STEPS:
         steps += 1
-        result = clients.complete(
-            protocol=defn.protocol,
-            api_key=key,
-            base_url=row.base_url,
-            model=row.model,
-            system_prompt=system,
-            history=transcript,
-            json_mode=True,
-            timeout=float(getattr(row, "timeout_s", 60.0) or 60.0),
-        )
+        attempts = 1 + max(0, min(5, int(getattr(row, "max_retries", 0) or 0)))
+        result = None
+        for attempt in range(attempts):
+            result = clients.complete(
+                protocol=defn.protocol,
+                api_key=key,
+                base_url=row.base_url,
+                model=row.model,
+                system_prompt=system,
+                history=transcript,
+                json_mode=True,
+                timeout=float(getattr(row, "timeout_s", 60.0) or 60.0),
+            )
+            if result.ok:
+                break
+            if attempt + 1 < attempts and result.error_code in ("timeout", "unreachable", "http_error", "rate_limited"):
+                import time as _time
+                _time.sleep(min(1.5, 0.25 * (attempt + 1)))
+                continue
+            break
         if not result.ok:
             msg = result.error_message or "unknown provider error"
             if steps == 1:

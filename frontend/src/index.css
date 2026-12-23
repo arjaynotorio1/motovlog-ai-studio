@@ -1504,12 +1504,13 @@ canvas.pc-thumb, canvas.review-thumb { width: 100%; height: 100%; object-fit: co
 .nle-crumb-name { font-weight: 700; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
 .nle-topbar-spacer { flex: 1 1 auto; }
 .nle-history { display: flex; gap: 2px; }
-.nle-savepill { display: flex; align-items: center; gap: 6px; padding: 5px 10px; background: #15171f; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; white-space: nowrap; }
+.nle-savepill { display: flex; align-items: center; gap: 6px; padding: 5px 10px; background: #15171f; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; white-space: nowrap; color: var(--text); font-family: inherit; cursor: pointer; }
 .nle-save-check { color: var(--ok); font-weight: 800; }
 .nle-save-label { font-weight: 700; }
 .nle-save-state { color: var(--muted); font-size: 11px; }
 .nle-savepill.saving .nle-save-state { color: var(--warn); }
 .nle-savepill.error .nle-save-state { color: var(--bad); }
+.nle-savepill.unsaved .nle-save-state { color: var(--warn); }
 .nle-aspects { display: flex; padding: 3px; gap: 2px; background: #15171f; border: 1px solid var(--border); border-radius: 9px; }
 .nle-aspects button { background: none; border: 0; color: var(--muted); padding: 4px 12px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer; }
 .nle-aspects button:hover { color: var(--text); }
@@ -1653,6 +1654,11 @@ canvas.pc-thumb, canvas.review-thumb { width: 100%; height: 100%; object-fit: co
 .nle-preview { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; background: #05060a; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
 .nle-stage-area { flex: 1 1 auto; min-height: 0; position: relative; display: flex; align-items: center; justify-content: center; padding: 8px; background: radial-gradient(ellipse at center, #10121b 0%, #06070b 78%); }
 .nle-stage-area:fullscreen { background: #000; }
+.nle-stage-area.zoom-100 { overflow: auto; align-items: flex-start; justify-content: flex-start; }
+.nle-media-preview { border: 1px solid var(--accent-border); border-radius: 9px; padding: 7px; background: rgba(0,0,0,.25); display: flex; flex-direction: column; gap: 5px; }
+.nle-media-preview-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 11px; }
+.nle-media-preview video { width: 100%; max-height: 190px; background: #000; border-radius: 6px; }
+.nle-media-preview-meta { font-size: 10px; color: var(--muted); overflow-wrap: anywhere; }
 .nle-stage { position: relative; overflow: hidden; border-radius: 6px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6); flex: 0 0 auto; }
 .nle-layer-video { position: absolute; inset: 0; overflow: hidden; will-change: transform; }
 .nle-layer-video video { background: #000; }
@@ -1934,3 +1940,17 @@ canvas.pc-thumb, canvas.review-thumb { width: 100%; height: 100%; object-fit: co
 .media-dur-filter { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
 .media-dur-filter input { width: 64px; background: #12141c; border: 1px solid var(--border); border-radius: 6px; color: var(--text); padding: 4px 6px; font-size: 11px; }
 .export-row { display: flex; align-items: flex-end; gap: 8px; margin-top: 8px; }
+
+/* Theme / accent preferences applied from app settings */
+:root[data-theme="midnight-blue"] {
+  --bg: #070d1a; --panel: #0f1a30; --panel2: #14233f; --border: #24365a;
+}
+:root[data-theme="high-contrast"] {
+  --bg: #000000; --panel: #0c0c0f; --panel2: #17171d; --border: #6b7280;
+}
+:root[data-accent="teal"] {
+  --accent: #14B8A6; --accent-dim: rgba(20, 184, 166, 0.15); --accent-border: rgba(20, 184, 166, 0.35);
+}
+:root[data-accent="amber"] {
+  --accent: #F59E0B; --accent-dim: rgba(245, 158, 11, 0.15); --accent-border: rgba(245, 158, 11, 0.35);
+}

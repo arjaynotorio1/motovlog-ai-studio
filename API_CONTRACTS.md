@@ -256,3 +256,17 @@ Webhook submission payload (app → n8n): `{ idempotency_key, publish_job_id, pr
 - System: `GET/PUT /api/settings/app`, `GET /api/cache`, `POST /api/cache/clear` (`scope=all|thumbs|waveforms|proxies|analysis`), `GET /api/health/diagnostics`.
 - Settings providers: `timeout_s`, `max_retries`, `supports_vision` exposed and editable.
 - Timeline schema: clip `speed` (0.25-4x); track `solo`, `order`, `height`; title style `font`, `align`, `animation`; effects add `temperature`, `sharpen`; ops add `set_speed`; AI auto action `set_active_aspect`.
+
+## Finish gap additions (2026-12-23)
+
+- Aspect support: project `aspect`/`active_aspect` accept any valid `W:H` (1:1 and custom ratios included; presets `9:16`=1080x1920, `16:9`=1920x1080, `1:1`=1080x1080; custom keeps 1080px short edge, even dimensions up to 7680). `PlanDoc.aspect` accepts `W:H`; dimensions are derived server-side.
+- Media library: `GET /api/media/library?project_id=&q=&codec=&resolution=&source=linked|copy&missing_only=&min_duration=&max_duration=&limit=&offset=` -> `{items:[{asset,project}], total, limit, offset, next_offset, facets:{codecs,resolutions,projects,missing,linked,copy}}`; `POST /api/media/availability/scan` -> `{scanned,missing,restored}`.
+- Music link: `POST /api/projects/{id}/media/music/link` body `{source_path}` -> `201 {filename,file,managed_path,size_bytes,duration_s,linked:true}`; `GET /api/projects/{id}/music` includes linked rows with `linked`, `duration_s`, `source_path`, `missing`.
+- Proxy controls: `POST /api/projects/{id}/media/{aid}/proxy/cancel` -> `{cancelled,status}`; `POST .../proxy/retry` -> proxy status.
+- Render options for `timeline` jobs: optional `width`/`height` (even 240..7680), `fps` (24/25/30/50/60), `codec` (`h264`|`hevc`), `crf` (14..32), `audio_bitrate` (96/128/192/256), `output_filename` (bare `.mp4`); JobOut exposes `outputs` and `revision_id`.
+- Render history: `GET /api/projects/{id}/render-history` -> `{project_id,renders:[{artifact_id,revision_id,created_at,path,job,qc,approval,exported,lifecycle}]}`.
+- Artifact probe: `GET /api/artifacts/{id}/probe` -> container/codec/pix_fmt/width/height/fps/duration/bitrate/audio metadata.
+- QC approval gate: approving an artifact with a matching failed/non-PASS or blocker-bearing QC report returns `409 qc_blocked`; QC normalized reports include `blockers`, `warnings`, `evidence`, `captions_qc`, plus deterministic inspection findings.
+- Settings additions: `storage.cache_dir` (absolute path, dynamic cache root), applied `storage.proxy_policy`, `performance.{encoder,proxy_height,max_proxy_jobs,max_parallel_jobs}`; `advanced.{debug_mode,feature_flags}` exposed in diagnostics; provider `supports_vision` override accepted in `PUT /api/settings/providers/{id}`.
+- Typed request models now cover edit-plan PUT (`{doc?, expected_revision?, actor?}` or raw doc), copy plan, artifact export, cache clear, app settings and media/music link/relink.
+- Paired `.insv` metadata: probe entries include `audio_streams` and `insta360 {paired_insv, recording_prefix, requires_external_reframe}`; raw `.insv` import remains `415 raw_insv` with paired-file guidance.

@@ -85,7 +85,7 @@ cd backend
 .venv\Scripts\python -m pytest tests -q
 ```
 
-77 tests: units, API flows, a fake provider server and a fake n8n webhook server, plus end-to-end render, timeline-editor, AI Director and publish flows — no real network needed.
+107 backend tests: units, API flows, a fake provider server and a fake n8n webhook server, plus end-to-end render, timeline-editor, AI Director, publish, render-settings/golden-frame, QC-gate, migration up/down and library/music flows - no real network needed. Frontend: `cd frontend; npm run build; npm test` (5 Vitest jsdom tests).
 
 ## Safety
 

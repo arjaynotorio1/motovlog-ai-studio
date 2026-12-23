@@ -50,6 +50,19 @@ class MediaAsset(Base):
     created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso)
 
 
+class MusicAsset(Base):
+    __tablename__ = "music_assets"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    source_path: Mapped[str] = mapped_column(Text, nullable=False)
+    fingerprint: Mapped[str | None] = mapped_column(Text, nullable=True)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    duration_s: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso)
+
+
 class Job(Base):
     __tablename__ = "jobs"
 
@@ -67,6 +80,7 @@ class Job(Base):
     worker_pid: Mapped[int | None] = mapped_column(Integer, nullable=True)
     revision_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     progress: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    outputs_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 Index(
@@ -132,6 +146,7 @@ class ProviderConfig(Base):
     enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     timeout_s: Mapped[float] = mapped_column(Float, nullable=False, default=60.0)
     max_retries: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    supports_vision: Mapped[int | None] = mapped_column(Integer, nullable=True)
     updated_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso, onupdate=utcnow_iso)
 
 

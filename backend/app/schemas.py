@@ -1,9 +1,10 @@
 import json
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .config import MUSIC_MODES, PACES, PLATFORMS, PRESETS
+from .editor.plan import is_valid_aspect
 
 
 class ProjectCreate(BaseModel):
@@ -25,8 +26,9 @@ class ProjectCreate(BaseModel):
     @field_validator("aspect")
     @classmethod
     def _aspect(cls, v: str) -> str:
-        if v not in ("9:16", "16:9"):
-            raise ValueError("aspect must be '9:16' or '16:9'")
+        v = str(v or "").strip()
+        if not is_valid_aspect(v):
+            raise ValueError("aspect must be W:H (for example 9:16, 16:9, 1:1 or 4:5)")
         return v
 
     @field_validator("fps")
@@ -54,8 +56,10 @@ class ProjectUpdate(BaseModel):
     @field_validator("active_aspect")
     @classmethod
     def _aspect(cls, v: Optional[str]) -> Optional[str]:
-        if v is not None and v not in ("9:16", "16:9"):
-            raise ValueError("aspect must be '9:16' or '16:9'")
+        if v is not None:
+            v = str(v).strip()
+            if not is_valid_aspect(v):
+                raise ValueError("aspect must be W:H (for example 9:16, 16:9, 1:1 or 4:5)")
         return v
 
 
@@ -89,6 +93,18 @@ class MediaAssetOut(BaseModel):
     has_audio: Optional[bool] = None
     warnings: list[str] = []
     created_at: str
+
+
+class MediaLinkRequest(BaseModel):
+    source_path: str = Field(min_length=1, max_length=4096)
+
+
+class MediaRelinkRequest(BaseModel):
+    source_path: str = Field(min_length=1, max_length=4096)
+
+
+class MusicLinkRequest(BaseModel):
+    source_path: str = Field(min_length=1, max_length=4096)
 
 
 class JobOptions(BaseModel):
@@ -179,6 +195,31 @@ class JobCreate(BaseModel):
         return v
 
 
+class ExportRequest(BaseModel):
+    destination_dir: str = Field(min_length=1, max_length=4096)
+
+
+class EditPlanPut(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    doc: Optional[dict] = None
+    expected_revision: Optional[int] = None
+    actor: Optional[str] = None
+
+
+class CopyPlanRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    from_aspect: Optional[str] = Field(default=None, alias="from")
+    to_aspect: Optional[str] = Field(default=None, alias="to")
+
+
+class CacheClearRequest(BaseModel):
+    scope: str = "all"
+
+
+class AppSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
 class ApprovalCreate(BaseModel):
     decision: str
     notes: Optional[str] = None
@@ -239,6 +280,7 @@ class ProviderUpdate(BaseModel):
     enabled: Optional[bool] = None
     timeout_s: Optional[float] = Field(default=None, gt=0, le=300)
     max_retries: Optional[int] = Field(default=None, ge=0, le=5)
+    supports_vision: Optional[bool] = None
     api_key: Optional[str] = Field(default=None, description="stored to the OS credential store; never returned")
     clear_key: bool = False
 
@@ -261,6 +303,7 @@ class JobOut(BaseModel):
     error: Optional[str] = None
     revision_id: Optional[int] = None
     progress: int = 0
+    outputs: Optional[dict] = None
     stages: list[StageRunOut] = []
 
 

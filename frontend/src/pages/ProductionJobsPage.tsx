@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { fmtAgo, jobTypeLabel, loadProjectBundles } from '../lib/aggregate'
+import { api } from '../api'
 import type { ProjectBundle } from '../lib/aggregate'
 import type { Job } from '../api'
 
@@ -19,14 +20,28 @@ const STAGE_LABELS: Record<string, string> = {
 
 export default function ProductionJobsPage() {
   const [bundles, setBundles] = useState<ProjectBundle[] | null>(null)
+  const [history, setHistory] = useState<{ project: string; projectId: string; renders: Record<string, any>[] }[]>([])
+  const [historyError, setHistoryError] = useState('')
   const [error, setError] = useState('')
 
   const load = useCallback(async () => {
     try {
-      setBundles(await loadProjectBundles())
+      const b = await loadProjectBundles()
+      setBundles(b)
       setError('')
+      const rows = await Promise.all(b.map(async (bundle) => {
+        try {
+          const res = await api.getRenderHistory(bundle.project.id)
+          return { project: bundle.project.name, projectId: bundle.project.id, renders: res.renders || [] }
+        } catch {
+          return { project: bundle.project.name, projectId: bundle.project.id, renders: [] }
+        }
+      }))
+      setHistory(rows.filter((r) => r.renders.length > 0))
+      setHistoryError('')
     } catch (e: any) {
       setError(e.message)
+      setHistoryError(e.message)
     }
   }, [])
 
@@ -175,6 +190,50 @@ export default function ProductionJobsPage() {
           </p>
         </section>
       </div>
+
+      <section className="panel" style={{ marginTop: 14 }}>
+        <div className="panel-head">
+          <span className="panel-title">Render history (all revisions, QC, approvals, exports)</span>
+          <button type="button" className="secondary btn-xs" onClick={() => void load()}>Refresh history</button>
+        </div>
+        {historyError && <p className="error small">{historyError}</p>}
+        {history.length === 0 ? (
+          <p className="muted small">No final renders yet. Render a timeline to populate the unified history.</p>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Project / revision</th>
+                <th>Lifecycle</th>
+                <th>Revision</th>
+                <th>QC</th>
+                <th>Approval / export</th>
+                <th>Created</th>
+              </tr>
+            </thead>
+            <tbody>
+              {history.flatMap((h) => h.renders.map((r) => (
+                <tr key={`${h.projectId}-${r.artifact_id}`}>
+                  <td>
+                    <Link to={`/projects/${h.projectId}`} className="inline-link">{h.project}</Link>
+                    <div className="muted small mono">{String(r.artifact_id || '').slice(0, 8)}</div>
+                  </td>
+                  <td><span className={`badge badge-${r.lifecycle === 'Exported' || r.lifecycle === 'Approved' ? 'succeeded' : r.lifecycle === 'Changes Requested' ? 'failed' : 'running'}`}>{String(r.lifecycle || 'Ready for Review')}</span></td>
+                  <td className="small">{r.revision_id != null ? `rev ${r.revision_id}` : '-'}</td>
+                  <td className="small">
+                    {r.qc ? `${r.qc.status} (${r.qc.overall_score ?? '-'})${r.qc.blockers?.length ? ` - ${r.qc.blockers.length} blocker(s)` : ''}` : 'not measured'}
+                  </td>
+                  <td className="small">
+                    {r.approval ? `${r.approval.decision} by ${r.approval.actor}` : 'pending'}
+                    {r.exported ? <div className="muted">exported {String(r.exported.path || '').split(/[\\/]/).pop()}</div> : null}
+                  </td>
+                  <td className="small">{fmtAgo(r.created_at)}</td>
+                </tr>
+              )))}
+            </tbody>
+          </table>
+        )}
+      </section>
     </div>
   )
 }

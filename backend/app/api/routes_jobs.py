@@ -39,9 +39,48 @@ def _validated_options_json(job_type: str, options: dict) -> str:
         out = {"platform": platform}
         aspect = (options or {}).get("aspect")
         if aspect is not None:
-            if aspect not in ("9:16", "16:9"):
-                raise ValueError("aspect must be '9:16' or '16:9'")
+            from ..editor.plan import is_valid_aspect
+            aspect = str(aspect).strip()
+            if not is_valid_aspect(aspect):
+                raise ValueError("aspect must be W:H (for example 9:16, 16:9, 1:1 or 4:5)")
             out["aspect"] = aspect
+        for key in ("fps",):
+            if (options or {}).get(key) is not None:
+                try:
+                    iv = int(options[key])
+                except (TypeError, ValueError):
+                    raise ValueError(f"{key} must be an integer")
+                if iv not in (24, 25, 30, 50, 60):
+                    raise ValueError("fps must be one of 24, 25, 30, 50, 60")
+                out[key] = iv
+        for key, lo, hi in (("width", 240, 7680), ("height", 240, 7680), ("crf", 14, 32)):
+            if (options or {}).get(key) is not None:
+                try:
+                    iv = int(options[key])
+                except (TypeError, ValueError):
+                    raise ValueError(f"{key} must be an integer")
+                if not (lo <= iv <= hi) or (key in ("width", "height") and iv % 2):
+                    raise ValueError(f"{key} must be an even number in [{lo}, {hi}]" if key in ("width", "height") else f"{key} must be in [{lo}, {hi}]")
+                out[key] = iv
+        if (options or {}).get("audio_bitrate") is not None:
+            try:
+                ab = int(options["audio_bitrate"])
+            except (TypeError, ValueError):
+                raise ValueError("audio_bitrate must be an integer")
+            if ab not in (96, 128, 192, 256):
+                raise ValueError("audio_bitrate must be one of 96, 128, 192, 256")
+            out["audio_bitrate"] = ab
+        if (options or {}).get("output_filename") is not None:
+            name = str(options["output_filename"]).strip()
+            import re as _re
+            if not name or not _re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.mp4", name):
+                raise ValueError("output_filename must be a bare .mp4 filename (no folders)")
+            out["output_filename"] = name
+        if (options or {}).get("codec") is not None:
+            codec = str(options["codec"]).lower()
+            if codec not in ("h264", "hevc"):
+                raise ValueError("codec must be h264 or hevc")
+            out["codec"] = codec
         return json.dumps(out, separators=(",", ":"))
     parsed = JobOptions(**options)
     parsed.model_validate_semantic()
@@ -250,6 +289,7 @@ def _job_out(db: Session, job: Job) -> dict:
         error=job.error_summary,
         revision_id=job.revision_id,
         progress=job.progress or 0,
+        outputs=json.loads(job.outputs_json) if job.outputs_json else None,
         stages=[
             StageRunOut(
                 name=s.stage_name, status=s.status, attempt=s.attempt,

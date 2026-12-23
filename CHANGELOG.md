@@ -1,5 +1,37 @@
 # Changelog
 
+## 2026-12-23 - Finish gap pass: spec closure, pagination/virtualization, render settings, QC gate, tests
+
+**Media + library**
+- New paginated server-side library `GET /api/media/library` with search/project/codec/resolution/source/missing/duration filters, facets, `limit/offset/total`, and availability scan `POST /api/media/availability/scan`; UI loads 24-item pages with Load more, server-side filters and periodic availability refresh.
+- Music direct-reference: `POST /api/projects/{id}/media/music/link` registers an existing audio file in place (`MusicAsset` table, no copy, no mandatory AUDIO/music folder); list/stream/waveform/edit validation/renderer/AI context resolve linked music; Audio tab has Link Music File UI and linked/missing status.
+- Missing media remains visible with path/offline state; periodic availability scan + editor polling update status; paired Insta360 `.insv` files are detected as metadata with explicit external reframe guidance (raw `.insv` still rejected).
+- Editor Media tab now has an inline source-preview player; proxy preparation can be cancelled and retried from preview overlay (`POST .../proxy/cancel|retry`).
+
+**Editor / timeline / preview**
+- New Project modal with 1:1 and custom W:H aspect ratios (`aspect_resolution`), output dimensions derived for any valid ratio; plan/copy/render/AI tool validations updated.
+- Timeline viewport virtualization renders only visible clips/ticks; edge-aligned/between-adjacent fade transitions (`Transition.alignment`); effects now include temperature, sharpen, centered crop and stabilization (renderer + UI; preview approximations).
+- Preview 100% view toggle, fade transition preview, improved quality/effect preview; saved editor defaults applied (aspect/FPS, zoom, snap, track height, title defaults, preview quality).
+- Autosave preference honored: when disabled edits stay unsaved with clickable Save/unsaved state; render/undo/redo flush pending save. General theme/accent/startup behavior wired in AppShell + CSS variants.
+
+**Render settings, history, QC, review**
+- Timeline render job options: 1080p/4K/custom even width/height, FPS 24/25/30/50/60, H.264/HEVC, CRF 14-32, audio bitrate 96-256, safe output filename; renderer/runner honor settings and expose outputs; Render settings modal in editor.
+- Unified render history `GET /api/projects/{id}/render-history` + Production jobs page history table across revisions/jobs/QC/approval/export.
+- QC normalized report adds blockers/warnings/evidence, deterministic inspect_render scene-cut/duplicate-frame checks and captions_qc status; `/api/artifacts/{id}/probe` metadata shown on Review with fullscreen/snapshot controls.
+- QC gate before Approve: Review disables approval until PASS with no blockers; approval API rejects failed/blocked QC reports (`409 qc_blocked`).
+- Render failure bar adds Open Media/Relink, Job log/history and Encoder/proxy settings links; relink warms derivatives eagerly and editor relink modal shows old vs new compare.
+
+**Settings / providers / system**
+- Proxy policy/height/encoder/max_proxy_jobs applied to media cache; editable dynamic cache root; max_parallel_jobs sizes render worker pool (restart); diagnostics report GPU/providers/errors/migration/feature flags.
+- Provider retry loop honors max_retries; per-provider supports_vision override enforced by footage analysis/inspect; feature-flag toggles + debug mode in Advanced persisted and exposed in diagnostics.
+- Typed Pydantic request bodies for edit-plan/copy/export/cache clear/app settings/media/music link; migration `d4e5f6a7b8c9` adds `music_assets`, `jobs.outputs_json`, `provider_configs.supports_vision`.
+
+**Tests / verification**
+- `backend/tests/test_finish_gap.py` (7 tests): aspect math/custom project, linked music, paginated/filter library + availability scan, paired `.insv` guidance, custom render settings + probe + render history + deterministic golden frame, effects/transitions/find_pauses/create_montage, QC normalization/gate/provider vision/cache dir validation.
+- `backend/tests/test_migrations.py`: Alembic upgrade head + downgrade base against temp DB.
+- Frontend Vitest (jsdom): startup/theme, New Project modal defaults + custom aspect submit, paginated library filters/Load more, design token/WCAG contrast QA (5 tests).
+- Full verification: `pytest backend/tests -q` -> **107 passed**; `npm run build` clean; `npm test` -> **5 passed**.
+
 
 ## 2026-12-23 - Spec completion pass: project lifecycle, editor shell, timeline tools, review/export, settings/cache/health, concurrency + SSE
 

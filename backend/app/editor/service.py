@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from ..config import AUDIO_EXTS
 from ..models import EditPlanHead, EditPlanRevision, EditPlanState, MediaAsset, new_id, utcnow_iso
 from . import media_cache
-from .plan import ASPECTS, PlanDoc, default_plan, timeline_duration
+from .plan import ASPECTS, PlanDoc, default_plan, is_valid_aspect, timeline_duration
 
 DEFAULT_ASPECT = "9:16"
 
@@ -36,8 +36,8 @@ def _project_fps(project) -> int:
 
 
 def _normalize_aspect(aspect: str | None) -> str:
-    a = aspect if aspect in ASPECTS else DEFAULT_ASPECT
-    return a
+    a = str(aspect or "").strip()
+    return a if is_valid_aspect(a) else DEFAULT_ASPECT
 
 
 def _asset_rows(db: Session, project_id: str) -> list[MediaAsset]:
@@ -99,19 +99,36 @@ def music_dir(project) -> Path:
     return Path(project.root_path) / "AUDIO" / "music"
 
 
+def _linked_music(project):
+    from ..db import SessionLocal
+    from ..models import MusicAsset
+    try:
+        with SessionLocal() as s:
+            return s.scalars(select(MusicAsset).where(MusicAsset.project_id == project.id)).all()
+    except Exception:
+        return []
+
+
 def music_list(project) -> list[str]:
     d = music_dir(project)
-    if not d.is_dir():
-        return []
-    return sorted(p.name for p in d.iterdir() if p.is_file() and p.suffix.lower() in AUDIO_EXTS)
+    names: set[str] = set()
+    if d.is_dir():
+        names.update(p.name for p in d.iterdir() if p.is_file() and p.suffix.lower() in AUDIO_EXTS)
+    names.update(row.name for row in _linked_music(project))
+    return sorted(names)
 
 
 def music_info(project) -> dict[str, float]:
     d = music_dir(project)
     out: dict[str, float] = {}
-    if d.is_dir():
-        for name in music_list(project):
-            out[name] = round(media_cache.probe_duration(d / name), 3)
+    linked = {row.name: row for row in _linked_music(project)}
+    for name in music_list(project):
+        local = d / name
+        if local.is_file():
+            out[name] = round(media_cache.probe_duration(local), 3)
+        elif name in linked:
+            row = linked[name]
+            out[name] = round(float(row.duration_s or 0.0) or media_cache.probe_duration(Path(row.source_path)), 3)
     return out
 
 
@@ -261,7 +278,7 @@ def redo_doc(db: Session, project, aspect: str | None) -> dict:
 
 def list_revisions(db: Session, project, aspect: str | None = None) -> list[dict]:
     q = select(EditPlanRevision).where(EditPlanRevision.project_id == project.id)
-    if aspect in ASPECTS:
+    if is_valid_aspect(aspect):
         q = q.where(EditPlanRevision.aspect == aspect)
     rows = db.scalars(q.order_by(EditPlanRevision.revision.desc(), EditPlanRevision.created_at.desc()).limit(80)).all()
     heads = {h.aspect: h.cursor for h in db.scalars(select(EditPlanHead).where(EditPlanHead.project_id == project.id)).all()}

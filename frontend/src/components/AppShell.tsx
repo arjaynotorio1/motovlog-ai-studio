@@ -1,4 +1,6 @@
-import { Link, useLocation } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { api } from '../api'
 
 interface RailItem {
   to: string
@@ -96,10 +98,42 @@ function isActive(pathname: string, to: string): boolean {
 
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const location = useLocation()
+  const navigate = useNavigate()
   const inEditor = location.pathname.startsWith('/projects/')
+  const [booted, setBooted] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    api.getAppSettings().then((s: any) => {
+      if (!alive) return
+      const theme = String(s?.general?.theme || 'Dark cinematic')
+      const accent = String(s?.general?.accent || 'Purple')
+      document.documentElement.dataset.theme = theme.toLowerCase().replace(/\s+/g, '-')
+      document.documentElement.dataset.accent = accent.toLowerCase()
+      if (!window.sessionStorage.getItem('studio.booted')) {
+        window.sessionStorage.setItem('studio.booted', '1')
+        const startup = s?.general?.startup_behavior || 'home'
+        if (location.pathname === '/') {
+          if (startup === 'projects') navigate('/', { replace: true })
+          else if (startup === 'last') {
+            const last = window.localStorage.getItem('studio.lastProject')
+            if (last) navigate(`/projects/${last}`, { replace: true })
+            else navigate('/overview', { replace: true })
+          } else navigate('/overview', { replace: true })
+        }
+      }
+    }).catch(() => {}).finally(() => { if (alive) setBooted(true) })
+    return () => { alive = false }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (inEditor && location.pathname.startsWith('/projects/')) {
+      const pid = location.pathname.split('/')[2]
+      if (pid) window.localStorage.setItem('studio.lastProject', pid)
+    }
+  }, [inEditor, location.pathname])
 
   return (
-    <div className="shell">
+    <div className={`shell ${booted ? 'shell-ready' : ''}`}>
       <aside className="rail" aria-label="Main navigation">
         <Link to="/overview" className="rail-brand" title="AI-VID Production Suite" aria-label="AI-VID Production Suite — Home">
           <BrandMark />

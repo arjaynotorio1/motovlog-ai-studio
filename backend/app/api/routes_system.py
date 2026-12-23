@@ -15,6 +15,7 @@ from ..db import get_db
 from ..editor import media_cache
 from ..models import Job, ProviderConfig
 from ..providers import registry
+from ..schemas import AppSettingsUpdate, CacheClearRequest
 from .helpers import error
 
 router = APIRouter(prefix="/api", tags=["system"])
@@ -55,6 +56,17 @@ DEFAULT_APP_SETTINGS = {
         "audio_stream": "first",
         "relink_mode": "manual-validate",
     },
+    "advanced": {
+        "debug_mode": False,
+        "feature_flags": {
+            "export": True,
+            "linked_media": True,
+            "sse_progress": True,
+            "settings_cache": True,
+            "music_link": True,
+            "new_aspects": True,
+        },
+    },
 }
 
 
@@ -84,6 +96,10 @@ def save_app_settings(data: dict) -> dict:
     merged = _merge(DEFAULT_APP_SETTINGS, data or {})
     APP_SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
     APP_SETTINGS_PATH.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+    try:
+        media_cache.refresh_cache_root()
+    except Exception:
+        pass
     return merged
 
 
@@ -93,9 +109,17 @@ def get_app_settings():
 
 
 @router.put("/settings/app")
-def put_app_settings(body: dict):
+def put_app_settings(body: AppSettingsUpdate):
     current = load_app_settings()
-    updated = _merge(current, body if isinstance(body, dict) else {})
+    patch = body.model_dump(exclude_unset=True)
+    storage = patch.get("storage") if isinstance(patch.get("storage"), dict) else None
+    if storage and storage.get("cache_dir"):
+        raw = str(storage["cache_dir"]).strip()
+        cand = Path(raw).expanduser()
+        if not cand.is_absolute():
+            raise error(400, "bad_cache_dir", "cache_dir must be an absolute folder path")
+        storage["cache_dir"] = str(cand)
+    updated = _merge(current, patch)
     return save_app_settings(updated)
 
 
@@ -114,6 +138,7 @@ def _dir_stats(path: Path) -> tuple[int, int]:
 
 
 def cache_info() -> dict:
+    media_cache.refresh_cache_root()
     cache_root = media_cache.CACHE_ROOT
     entries = {}
     total_size = 0
@@ -145,8 +170,8 @@ def get_cache_info():
 
 
 @router.post("/cache/clear")
-def clear_cache(body: dict | None = None):
-    scope = str((body or {}).get("scope") or "all")
+def clear_cache(body: CacheClearRequest | None = None):
+    scope = str((body.scope if body is not None else "all") or "all")
     dirs = {
         "all": [media_cache.THUMB_DIR, media_cache.WAVE_DIR, media_cache.PROXY_DIR, media_cache.ANALYSIS_DIR],
         "thumbs": [media_cache.THUMB_DIR],
@@ -206,7 +231,7 @@ def health_diagnostics(db: Session = Depends(get_db)):
             "configured": row is not None, "api_key_set": False,
             "base_url": row.base_url if row else d.default_base_url,
             "model": row.model if row else d.default_model,
-            "supports_vision": bool(getattr(d, "supports_vision", True)),
+            "supports_vision": bool(row.supports_vision) if row is not None and row.supports_vision is not None else bool(getattr(d, "supports_vision", True)),
         })
     try:
         from ..providers import secrets
@@ -237,5 +262,8 @@ def health_diagnostics(db: Session = Depends(get_db)):
         "alembic_version": alembic_version,
         "app_settings": load_app_settings(),
         "env": {"projects_root": str(settings.projects_root), "data_dir": str(DATA_DIR)},
-        "feature_flags": {"export": True, "linked_media": True, "sse_progress": True, "settings_cache": True},
+        "feature_flags": (load_app_settings().get("advanced") or {}).get("feature_flags") or {
+            "export": True, "linked_media": True, "sse_progress": True, "settings_cache": True,
+        },
+        "debug_mode": bool((load_app_settings().get("advanced") or {}).get("debug_mode")),
     }

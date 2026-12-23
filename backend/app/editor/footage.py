@@ -119,6 +119,8 @@ def _parse_vision_json(text: str) -> dict | None:
 
 def _try_vision(provider, asset_name: str, duration: float, cuts: list[float], thumbs: list[Path]) -> dict:
     defn, row, key = provider
+    if row is not None and getattr(row, "supports_vision", None) == 0:
+        return {"used": False, "reason": f"provider {row.provider_id} is marked as text-only (no vision)"}
     chosen = []
     for idx in (1, 2, 3):
         if idx < len(thumbs) and thumbs[idx].is_file():

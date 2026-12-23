@@ -322,6 +322,6 @@ def test_timeline_job_explicit_aspect_overrides_active_version(client, fixture_c
 
     r = client.post(
         f"/api/projects/{pid}/jobs",
-        json={"job_type": "timeline", "options": {"platform": "instagram_reels", "aspect": "4:3"}},
+        json={"job_type": "timeline", "options": {"platform": "instagram_reels", "aspect": "0:0"}},
     )
     assert r.status_code == 422

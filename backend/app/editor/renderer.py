@@ -66,7 +66,7 @@ def _fmt(x: float) -> str:
     return f"{x:.3f}".rstrip("0").rstrip(".") if "." in f"{x:.3f}" else f"{x:.3f}"
 
 
-def _effects_chain(clip) -> list[str]:
+def _effects_chain(clip, W: int | None = None, H: int | None = None) -> list[str]:
     eq: list[str] = []
     out: list[str] = []
     for fx in clip.effects:
@@ -88,6 +88,13 @@ def _effects_chain(clip) -> list[str]:
             out.append(f"colorbalance=rs={_fmt(v * 0.4)}:bs={_fmt(-v * 0.4)}")
         elif fx.type == "sharpen" and v > 0.01:
             out.append(f"unsharp=5:5:{_fmt(v)}:5:5:0")
+        elif fx.type == "crop" and 0.005 < v < 0.48:
+            w = W or 1080
+            h = H or 1920
+            keep = max(0.1, 1 - 2 * v)
+            out.append(f"crop=iw*{_fmt(keep)}:ih*{_fmt(keep)}:(iw-iw*{_fmt(keep)})/2:(ih-ih*{_fmt(keep)})/2,scale={w}:{h}")
+        elif fx.type == "stabilize":
+            out.append("deshake")
     return (["eq=" + ":".join(eq)] if eq else []) + out
 
 
@@ -139,15 +146,19 @@ def _visual_clip_chain(idx: int, clip, trk, doc: PlanDoc, kind: str) -> str:
         tw = max(2, int(round(W * clip.transform.scale)))
         th = max(2, int(round(H * clip.transform.scale)))
         parts.append(f"scale={tw}:{th}:force_original_aspect_ratio=decrease")
-    parts += _effects_chain(clip)
+    parts += _effects_chain(clip, W, H)
     if kind == "overlay":
         parts.append("format=rgba")
     if clip.transition_in is not None:
         d = clip.transition_in.duration_s
-        parts.append(f"fade=t=in:st=0:d={_fmt(d)}" + (":alpha=1" if kind == "overlay" else ""))
+        align_in = getattr(clip.transition_in, "alignment", "center")
+        st_in = 0.0 if align_in in ("start", "center") else max(0.0, d / 2)
+        parts.append(f"fade=t=in:st={_fmt(st_in)}:d={_fmt(d)}" + (":alpha=1" if kind == "overlay" else ""))
     if clip.transition_out is not None:
         d = clip.transition_out.duration_s
-        parts.append(f"fade=t=out:st={_fmt(max(0.0, dur - d))}:d={_fmt(d)}" + (":alpha=1" if kind == "overlay" else ""))
+        align_out = getattr(clip.transition_out, "alignment", "center")
+        st_out = max(0.0, dur - d) if align_out in ("end", "center") else max(0.0, dur - d * 1.5)
+        parts.append(f"fade=t=out:st={_fmt(st_out)}:d={_fmt(d)}" + (":alpha=1" if kind == "overlay" else ""))
     parts.append(f"setpts=PTS+{_fmt(start)}/TB")
     return f"[{idx}:v]" + ",".join(parts)
 
@@ -211,11 +222,19 @@ def build_render(
     resolve_music: Callable[[str], Path | None],
     work_dir: Path,
     out_path: Path,
+    settings: dict | None = None,
 ) -> RenderPlan:
     dur = timeline_duration(doc)
     if dur <= 0:
         raise RenderError("the timeline is empty")
-    W, H, fps = doc.width, doc.height, doc.fps
+    st = settings or {}
+    W = int(st.get("width") or doc.width)
+    H = int(st.get("height") or doc.height)
+    fps = int(st.get("fps") or doc.fps)
+    crf = int(st.get("crf") or 20)
+    audio_bitrate = int(st.get("audio_bitrate") or 192)
+    codec = str(st.get("codec") or "h264").lower()
+    doc_work = doc.model_copy(update={"width": W, "height": H, "fps": fps})
     work_dir.mkdir(parents=True, exist_ok=True)
 
     inputs: list[str] = []
@@ -245,7 +264,7 @@ def build_render(
             if path is None:
                 raise RenderError(f"asset missing for clip '{clip.id}'")
             i = add_input(path)
-            chain = _visual_clip_chain(i, clip, trk, doc, trk.kind)
+            chain = _visual_clip_chain(i, clip, trk, doc_work, trk.kind)
             label = f"v{vcount}"
             visual_lines.append(f"{chain}[{label}]")
             if trk.kind == "overlay":
@@ -263,7 +282,7 @@ def build_render(
         for clip in sorted(trk.clips, key=lambda c: c.timeline_start_s):
             if clip.kind != "title":
                 continue
-            title_lines.append((_title_chain("v_cur", clip, doc, work_dir, tcount), clip.id))
+            title_lines.append((_title_chain("v_cur", clip, doc_work, work_dir, tcount), clip.id))
             tcount += 1
 
     for trk in doc.tracks:
@@ -367,11 +386,14 @@ def build_render(
     script = work_dir / "filter_complex.txt"
     script.write_text(";\n".join(fg), encoding="utf-8")
 
+    vcodec_args = ["-c:v", "libhevc" if codec == "hevc" else "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p", "-r", str(fps)]
+    if codec == "hevc":
+        vcodec_args = ["-c:v", "libx265", "-preset", "fast", "-crf", str(crf), "-pix_fmt", "yuv420p", "-r", str(fps)]
     cmd = [_ffmpeg(), "-y", "-v", "info", "-nostdin", *inputs,
            "-/filter_complex", str(script),
            "-map", "[vfinal]", "-map", "[aout]",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-r", str(fps),
-           "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+           *vcodec_args,
+           "-c:a", "aac", "-b:a", f"{audio_bitrate}k", "-ar", "48000",
            "-movflags", "+faststart", "-t", _fmt(dur), str(out_path)]
     return RenderPlan(cmd=cmd, filter_script=script, duration_s=dur, width=W, height=H, fps=fps, clip_count=vcount)
 
@@ -448,13 +470,14 @@ def ffprobe_info(path: Path) -> dict:
 FINAL_FILENAMES = {
     "9:16": "Vertical_9x16.mp4",
     "16:9": "Landscape_16x9.mp4",
+    "1:1": "Square_1x1.mp4",
 }
 
 
-def place_final(cut: Path, project_root: Path, platform: str, aspect: str = "9:16") -> Path:
+def place_final(cut: Path, project_root: Path, platform: str, aspect: str = "9:16", output_filename: str | None = None) -> Path:
     final_dir = project_root / "FINAL"
     final_dir.mkdir(parents=True, exist_ok=True)
-    name = FINAL_FILENAMES.get(aspect, f"timeline_{aspect.replace(':', 'x')}.mp4")
+    name = output_filename or FINAL_FILENAMES.get(aspect, f"timeline_{aspect.replace(':', 'x')}.mp4")
     dst = final_dir / name
     for _ in range(4):
         try:
@@ -481,16 +504,17 @@ def render_timeline(
     on_line: Callable[[str], None],
     cancel_event: threading.Event,
     timeout: float = 3600.0,
+    settings: dict | None = None,
 ) -> dict:
     ver_dir, tag = next_timeline_dir(project_root)
     cut = ver_dir / "cut.mp4"
-    plan = build_render(doc, resolve_asset, resolve_music, ver_dir, cut)
+    plan = build_render(doc, resolve_asset, resolve_music, ver_dir, cut, settings=settings)
     code = run_command(plan.cmd, project_root, timeout, on_line, cancel_event)
     if cancel_event.is_set():
         raise RenderError("cancelled")
     if code != 0 or not cut.is_file() or cut.stat().st_size == 0:
         raise RenderError(f"ffmpeg failed with exit code {code}")
-    final = place_final(cut, project_root, platform, aspect)
+    final = place_final(cut, project_root, platform, aspect, (settings or {}).get("output_filename"))
     reports = project_root / "REPORTS"
     reports.mkdir(parents=True, exist_ok=True)
     report = {
@@ -505,6 +529,8 @@ def render_timeline(
         "cut": str(cut).replace("\\", "/"),
         "output": str(final).replace("\\", "/"),
         "timeline_version": tag,
+        "settings": settings or {},
     }
     (reports / "timeline-run.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    return {"cut": cut, "final": final, "report": reports / "timeline-run.json", "plan": plan, "tag": tag}
+    return {"cut": cut, "final": final, "report": reports / "timeline-run.json", "plan": plan, "tag": tag,
+            "width": plan.width, "height": plan.height, "fps": plan.fps}

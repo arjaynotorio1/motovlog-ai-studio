@@ -30,7 +30,7 @@ def _provider_out(db: Session, defn: registry.ProviderDef) -> dict:
         api_key_set=secrets.has_secret(defn.id),
         timeout_s=float(row.timeout_s) if row else 60.0,
         max_retries=int(row.max_retries) if row else 1,
-        supports_vision=bool(getattr(defn, "supports_vision", True)),
+        supports_vision=bool(row.supports_vision) if row is not None and row.supports_vision is not None else bool(getattr(defn, "supports_vision", True)),
         updated_at=row.updated_at if row else None,
     ).model_dump()
 
@@ -84,6 +84,8 @@ def update_provider(provider_id: str, body: ProviderUpdate, db: Session = Depend
         row.timeout_s = float(body.timeout_s)
     if body.max_retries is not None:
         row.max_retries = int(body.max_retries)
+    if body.supports_vision is not None:
+        row.supports_vision = 1 if body.supports_vision else 0
     row.updated_at = utcnow_iso()
     if body.clear_key:
         secrets.delete_secret(provider_id)

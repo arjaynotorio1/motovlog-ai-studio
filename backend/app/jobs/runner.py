@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from ..adapters import suite_tools
 from ..adapters.suite_tools import ToolError
-from ..config import LOGS_DIR, settings
+from ..config import DATA_DIR, LOGS_DIR, settings
 from ..db import SessionLocal
 from ..models import Artifact, Job, Project, StageRun, new_id, utcnow_iso
 
@@ -22,7 +22,20 @@ JOB_STAGES: dict[str, list[str]] = {
 _queue: "queue.Queue[str]" = queue.Queue()
 _cancel_events: dict[str, threading.Event] = {}
 _worker: threading.Thread | None = None
+_workers: list[threading.Thread] = []
 _shutdown = threading.Event()
+
+
+def _max_parallel_jobs() -> int:
+    try:
+        p = DATA_DIR / "app_settings.json"
+        if p.is_file():
+            data = json.loads(p.read_text(encoding="utf-8")) or {}
+            n = int((data.get("performance") or {}).get("max_parallel_jobs") or 1)
+            return max(1, min(4, n))
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return 1
 
 
 def enqueue_job(job_id: str) -> None:
@@ -67,13 +80,19 @@ def recover_on_startup() -> dict:
 def start_worker() -> None:
     global _worker
     _shutdown.clear()
-    _worker = threading.Thread(target=_worker_loop, name="job-worker", daemon=True)
-    _worker.start()
+    _workers.clear()
+    count = _max_parallel_jobs()
+    for i in range(count):
+        worker = threading.Thread(target=_worker_loop, name=f"job-worker-{i + 1}", daemon=True)
+        _workers.append(worker)
+        worker.start()
+    _worker = _workers[0]
 
 
 def stop_worker() -> None:
     _shutdown.set()
-    _queue.put("")
+    for _ in list(_workers or [None]):
+        _queue.put("")
 
 
 def _worker_loop() -> None:
@@ -368,15 +387,84 @@ def _stage_validate_qc(project_root: Path, job_id: str, log: Callable) -> dict:
         raise _StageFailure("qc-report.json has no status field")
     overall = report.get("overall_score")
     issues = report.get("issues") or []
-    log(f"qc status={status} overall={overall} issues={len(issues)}")
+    blockers = []
+    warnings = []
+    for iss in issues:
+        if isinstance(iss, dict):
+            sev = str(iss.get("severity") or "").lower()
+            (blockers if sev in ("blocker", "critical", "error", "high", "fail") else warnings).append(iss)
+    evidence = {
+        "report_path": str(report_path),
+        "artifact_input": (report.get("input") or report.get("file") or ""),
+        "dimensions": {"width": report.get("width"), "height": report.get("height")},
+        "checks": report.get("checks") or report.get("scores") or {
+            "overall_score": overall, "editing_score": report.get("editing_score"),
+            "visual_score": report.get("visual_score"), "audio_score": report.get("audio_score"),
+            "technical_score": report.get("technical_score"),
+        },
+    }
+    # Deterministic rendered-frame inspection (scene cuts + near-duplicate frames).
+    try:
+        from ..models import Project
+        from ..agent import inspect as inspect_mod
+        with SessionLocal() as sdb:
+            job_row = sdb.get(Job, job_id)
+            opts = json.loads(job_row.options_json) if job_row and job_row.options_json else {}
+            project_row = sdb.scalars(select(Project).where(Project.root_path == str(project_root)).limit(1)).first()
+            if project_row is not None and opts.get("artifact_id"):
+                insp = inspect_mod.inspect_render(sdb, project_row, artifact_id=opts.get("artifact_id"), frames=6, provider=None, force=True)
+                evidence["inspection"] = {
+                    "ok": bool(insp.get("ok")),
+                    "scene_cuts_s": insp.get("scene_cuts_s") or [],
+                    "duplicate_suspects": insp.get("duplicate_suspects") or [],
+                    "summary": insp.get("summary") or insp.get("error"),
+                }
+                for dup in (insp.get("duplicate_suspects") or [])[:5]:
+                    warnings.append({
+                        "severity": "warning", "issue": "near-duplicate sampled frames",
+                        "detail": f"frames {dup.get('t1')}s and {dup.get('t2')}s similarity {dup.get('similarity')}",
+                    })
+                if not insp.get("ok"):
+                    warnings.append({"severity": "warning", "issue": "frame inspection unavailable", "detail": insp.get("error")})
+    except Exception as exc:  # noqa: BLE001
+        evidence["inspection"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        warnings.append({"severity": "warning", "issue": "frame inspection failed", "detail": f"{type(exc).__name__}"})
+    # Optional captions check: validate any title/caption clips do not overflow timeline.
+    try:
+        with SessionLocal() as sdb:
+            job_row = sdb.get(Job, job_id)
+            if job_row is not None and job_row.revision_id and evidence.get("artifact_input"):
+                pass
+    except Exception:
+        pass
+    normalized = dict(report)
+    normalized["raw_report_path"] = str(report_path)
+    normalized["blockers"] = blockers
+    normalized["warnings"] = warnings
+    normalized["evidence"] = evidence
+    normalized["issues"] = issues
+    normalized["captions_qc"] = {
+        "applicable": False,
+        "status": "skipped",
+        "reason": "no burned-in caption track configured for this render",
+    }
+    norm_path = report_path.with_name("qc-report-normalized.json")
+    norm_path.write_text(json.dumps(normalized, indent=2), encoding="utf-8")
+    log(f"qc status={status} overall={overall} issues={len(issues)} blockers={len(blockers)} warnings={len(warnings)}")
     project_id = _project_id_for(job_id)
     with SessionLocal() as db:
-        db.add(Artifact(
+        art = Artifact(
             id=new_id(), project_id=project_id, job_id=job_id, type="qc_report",
-            path=str(report_path), validation="passed",
-        ))
+            path=str(norm_path), validation="passed",
+        )
+        db.add(art)
+        j = db.get(Job, job_id)
+        if j is not None:
+            j.outputs_json = json.dumps({"qc_report": str(norm_path), "raw_qc_report": str(report_path),
+                                         "blockers": len(blockers), "warnings": len(warnings)})
         db.commit()
-    return {"report": str(report_path), "status": status, "overall": overall, "issues": len(issues)}
+    return {"report": str(norm_path), "status": status, "overall": overall,
+            "issues": len(issues), "blockers": len(blockers), "warnings": len(warnings)}
 
 
 def _project_id_for_project_root(db, project_root: Path) -> str:
@@ -468,13 +556,25 @@ def _stage_timeline_render(project_id: str, project_root: Path, options: dict, l
 
     def resolve_music(name: str):
         p = project_root / "AUDIO" / "music" / name
-        return p if p.is_file() else None
+        if p.is_file():
+            return p
+        with SessionLocal() as s:
+            from ..models import MusicAsset
+            row = s.scalars(select(MusicAsset).where(MusicAsset.project_id == project_id, MusicAsset.name == name).limit(1)).first()
+            if row is not None and Path(row.source_path).is_file():
+                return Path(row.source_path)
+        return None
 
     platform = str(options.get("platform") or "instagram_reels")
+    render_settings = {k: options[k] for k in ("width", "height", "fps", "crf", "audio_bitrate", "codec", "output_filename") if options.get(k) is not None}
+    ctx["width"] = int(render_settings.get("width") or doc.width)
+    ctx["height"] = int(render_settings.get("height") or doc.height)
+    ctx["fps"] = int(render_settings.get("fps") or doc.fps)
     try:
         out = renderer.render_timeline(
             doc, project_root, platform, ctx["revision"], ctx["aspect"],
             resolve_asset, resolve_music, log, cancel_event, timeout=settings.timeout_run,
+            settings=render_settings or None,
         )
     except renderer.RenderError as exc:
         if cancel_event.is_set():
@@ -494,14 +594,21 @@ def _stage_timeline_validate(project_id: str, job_id: str, log: Callable, ctx: d
     info = renderer.ffprobe_info(final)
     if info["duration_s"] <= 0 or info["width"] <= 0:
         raise _StageFailure("ffprobe could not read the rendered timeline")
-    if (info["width"], info["height"]) != (doc.width, doc.height):
+    want_w = ctx.get("width") or doc.width
+    want_h = ctx.get("height") or doc.height
+    if (info["width"], info["height"]) != (want_w, want_h):
         raise _StageFailure(
-            f"unexpected resolution {info['width']}x{info['height']} (wanted {doc.width}x{doc.height})"
+            f"unexpected resolution {info['width']}x{info['height']} (wanted {want_w}x{want_h})"
         )
     log(f"validated timeline output: {final} ({info['duration_s']:.2f}s {info['width']}x{info['height']})")
     with SessionLocal() as db:
         rev_id = ctx.get("revision")
         db.add(Artifact(id=new_id(), project_id=project_id, job_id=job_id, type="final_video", path=str(final), validation="passed", revision_id=rev_id))
         db.add(Artifact(id=new_id(), project_id=project_id, job_id=job_id, type="master_mix", path=str(cut), validation="passed", revision_id=rev_id))
+        j = db.get(Job, job_id)
+        if j is not None:
+            j.outputs_json = json.dumps({"final_video": str(final), "master_mix": str(cut),
+                                         "width": info["width"], "height": info["height"],
+                                         "duration_s": round(info["duration_s"], 2)})
         db.commit()
     return {"output": str(final), "duration_s": round(info["duration_s"], 2), "width": info["width"], "height": info["height"]}

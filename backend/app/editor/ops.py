@@ -370,23 +370,50 @@ def apply_operations(
                 if not found or not isinstance(found[1], MediaClip):
                     warn(idx, f"media clip '{cid}' not found")
                     continue
-                _, clip = found
+                trk, clip = found
                 edge = raw.get("edge") or "in"
-                if edge not in ("in", "out"):
-                    warn(idx, "edge must be 'in' or 'out'")
+                if edge not in ("in", "out", "between"):
+                    warn(idx, "edge must be 'in', 'out' or 'between'")
                     continue
                 ttype = raw.get("type") or "fade"
-                if ttype == "none":
-                    trans = None
-                elif ttype == "fade":
-                    try:
-                        trans = Transition(type="fade", duration_s=float(raw.get("duration_s") or 0.4))
-                    except ValidationError as exc:
-                        warn(idx, str(exc.errors()[0].get("msg")))
-                        continue
-                    trans.duration_s = min(trans.duration_s, max(0.05, clip.duration_s / 2))
-                else:
+                alignment = raw.get("alignment") or "center"
+                if alignment not in ("center", "start", "end"):
+                    warn(idx, "alignment must be center, start or end")
+                    continue
+
+                def make_trans(obj):
+                    if ttype == "none":
+                        return None
+                    if ttype == "fade":
+                        try:
+                            tr = Transition(type="fade", duration_s=float(raw.get("duration_s") or 0.4), alignment=alignment)
+                        except ValidationError as exc:
+                            warn(idx, str(exc.errors()[0].get("msg")))
+                            return "ERR"
+                        tr.duration_s = min(tr.duration_s, max(0.05, obj.duration_s / 2))
+                        return tr
                     warn(idx, f"unknown transition type '{ttype}'")
+                    return "ERR"
+
+                if edge == "between":
+                    ordered = sorted(trk.clips, key=lambda c: c.timeline_start_s)
+                    pos = next((i for i, c in enumerate(ordered) if c.id == clip.id), None)
+                    nxt = ordered[pos + 1] if pos is not None and pos + 1 < len(ordered) else None
+                    if not isinstance(nxt, MediaClip):
+                        warn(idx, "no adjacent next clip on this track for between transition")
+                        continue
+                    t_out = make_trans(clip)
+                    if t_out == "ERR":
+                        continue
+                    t_in = make_trans(nxt)
+                    if t_in == "ERR":
+                        continue
+                    clip.transition_out = t_out
+                    nxt.transition_in = t_in
+                    applied.append(f"Set between transition '{clip.name or clip.id}' -> '{nxt.name or nxt.id}' to {ttype}")
+                    continue
+                trans = make_trans(clip)
+                if trans == "ERR":
                     continue
                 if edge == "in":
                     clip.transition_in = trans

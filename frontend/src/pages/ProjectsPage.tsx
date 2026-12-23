@@ -42,7 +42,10 @@ export default function ProjectsPage() {
   const [name, setName] = useState('')
   const [platform, setPlatform] = useState('instagram_reels')
   const [duration, setDuration] = useState(45)
-  const [aspect, setAspect] = useState<'9:16' | '16:9'>('9:16')
+  const [aspect, setAspect] = useState('9:16')
+  const [customAspect, setCustomAspect] = useState('')
+  const [aspectMode, setAspectMode] = useState<'9:16' | '16:9' | '1:1' | 'custom'>('9:16')
+  const [formError, setFormError] = useState('')
   const [fps, setFps] = useState(30)
   const [dataRoot, setDataRoot] = useState('')
   const [starterMedia, setStarterMedia] = useState('')
@@ -63,11 +66,31 @@ export default function ProjectsPage() {
 
   useEffect(() => {
     refresh()
+    api.getAppSettings().then((s: any) => {
+      const da = s?.editor?.default_aspect
+      if (typeof da === 'string' && /^\d{1,2}:\d{1,2}$/.test(da)) {
+        if (da === '9:16' || da === '16:9' || da === '1:1') {
+          setAspectMode(da)
+          setAspect(da)
+        } else {
+          setAspectMode('custom')
+          setCustomAspect(da)
+          setAspect(da)
+        }
+      }
+      const df = Number(s?.editor?.default_fps || 0)
+      if ([24, 25, 30, 50, 60].includes(df)) setFps(df)
+    }).catch(() => {})
   }, [refresh])
 
   async function create(e: React.FormEvent) {
     e.preventDefault()
     if (!name.trim()) return
+    if (aspectMode === 'custom' && !/^\d{1,2}:\d{1,2}$/.test(customAspect.trim())) {
+      setFormError('Custom aspect must be W:H, for example 4:5 or 21:9.')
+      return
+    }
+    setFormError('')
     setBusy(true)
     try {
       await api.createProject({
@@ -79,6 +102,7 @@ export default function ProjectsPage() {
       setStarterMedia('')
       setShowCreate(false)
       setStarterLinkHint(false)
+      setFormError('')
       await refresh()
     } catch (e: any) {
       setError(e.message)
@@ -178,76 +202,110 @@ export default function ProjectsPage() {
       {error && <p className="error">{error}</p>}
 
       {showCreate && (
-        <form className="form-panel create-project-form" onSubmit={create}>
-          <h2>New production</h2>
-          <div className="row">
-            <label>
-              project name
-              <input
-                autoFocus
-                placeholder="e.g. Mountain Ride - Baguio Loop"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </label>
-            <label>
-              platform
-              <select value={platform} onChange={(e) => setPlatform(e.target.value)}>
-                <option value="instagram_reels">Instagram Reels</option>
-                <option value="youtube_shorts">YouTube Shorts</option>
-                <option value="tiktok">TikTok</option>
-                <option value="youtube">YouTube</option>
-              </select>
-            </label>
-            <label>
-              target duration (s)
-              <input
-                type="number"
-                min={5}
-                max={90}
-                value={duration}
-                onChange={(e) => setDuration(Number(e.target.value))}
-              />
-            </label>
-            <label>
-              aspect ratio
-              <select value={aspect} onChange={(e) => setAspect(e.target.value as '9:16' | '16:9')}>
-                <option value="9:16">9:16 (Vertical)</option>
-                <option value="16:9">16:9 (Landscape)</option>
-              </select>
-            </label>
-            <label>
-              frame rate
-              <select value={fps} onChange={(e) => setFps(Number(e.target.value))}>
-                {[24, 25, 30, 50, 60].map((v) => <option key={v} value={v}>{v} fps</option>)}
-              </select>
-            </label>
-            <label>
-              project-data destination (optional)
-              <input
-                placeholder="Default E:\Reels"
-                value={dataRoot}
-                onChange={(e) => setDataRoot(e.target.value)}
-              />
-            </label>
-            <label>
-              starter media path (optional ? link original)
-              <input
-                placeholder="D:\Footage\ride.mp4"
-                value={starterMedia}
-                onChange={(e) => setStarterMedia(e.target.value)}
-                autoFocus={starterLinkHint}
-              />
-            </label>
-            <button className="btn-primary" disabled={busy || !name.trim()}>
-              {busy ? 'Creating…' : 'Create project'}
-            </button>
-          </div>
-          <p className="muted small">
-            Creates a suite project folder under the projects root (default <code>E:\Reels</code>). Starter media is
-            linked in place ? originals are never copied.
-          </p>
-        </form>
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="New project" onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) setShowCreate(false) }}>
+          <form className="modal-card create-project-modal" onSubmit={create}>
+            <div className="modal-title">New production</div>
+            <div className="modal-body create-project-form">
+              <div className="row">
+                <label>
+                  project name
+                  <input
+                    autoFocus
+                    placeholder="e.g. Mountain Ride - Baguio Loop"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    aria-label="Project name"
+                  />
+                </label>
+                <label>
+                  platform
+                  <select value={platform} onChange={(e) => setPlatform(e.target.value)} aria-label="Platform">
+                    <option value="instagram_reels">Instagram Reels</option>
+                    <option value="youtube_shorts">YouTube Shorts</option>
+                    <option value="tiktok">TikTok</option>
+                    <option value="youtube">YouTube</option>
+                  </select>
+                </label>
+                <label>
+                  target duration (s)
+                  <input
+                    type="number"
+                    min={5}
+                    max={90}
+                    value={duration}
+                    onChange={(e) => setDuration(Number(e.target.value))}
+                    aria-label="Target duration"
+                  />
+                </label>
+                <label>
+                  aspect ratio
+                  <select
+                    value={aspectMode}
+                    aria-label="Aspect ratio"
+                    onChange={(e) => {
+                      const m = e.target.value as '9:16' | '16:9' | '1:1' | 'custom'
+                      setAspectMode(m)
+                      if (m !== 'custom') setAspect(m)
+                      else setAspect(customAspect.trim() || '4:5')
+                    }}
+                  >
+                    <option value="9:16">9:16 (Vertical)</option>
+                    <option value="16:9">16:9 (Landscape)</option>
+                    <option value="1:1">1:1 (Square)</option>
+                    <option value="custom">Custom ratio?</option>
+                  </select>
+                </label>
+                {aspectMode === 'custom' && (
+                  <label>
+                    custom ratio (W:H)
+                    <input
+                      placeholder="4:5 or 21:9"
+                      value={customAspect}
+                      onChange={(e) => { setCustomAspect(e.target.value); setAspect(e.target.value.trim()) }}
+                      aria-label="Custom aspect ratio"
+                    />
+                  </label>
+                )}
+                <label>
+                  frame rate
+                  <select value={fps} onChange={(e) => setFps(Number(e.target.value))} aria-label="Frame rate">
+                    {[24, 25, 30, 50, 60].map((v) => <option key={v} value={v}>{v} fps</option>)}
+                  </select>
+                </label>
+                <label>
+                  project-data destination (optional)
+                  <input
+                    placeholder="Default E:\Reels"
+                    value={dataRoot}
+                    onChange={(e) => setDataRoot(e.target.value)}
+                    aria-label="Project data destination"
+                  />
+                </label>
+                <label>
+                  starter media path (optional ? link original)
+                  <input
+                    placeholder="D:\Footage\ride.mp4"
+                    value={starterMedia}
+                    onChange={(e) => setStarterMedia(e.target.value)}
+                    autoFocus={starterLinkHint}
+                    aria-label="Starter media path"
+                  />
+                </label>
+              </div>
+              {formError && <p className="error small">{formError}</p>}
+              <p className="muted small">
+                Creates a suite project folder under the projects root (default <code>E:\Reels</code>). Starter media is
+                linked in place ? originals are never copied. Aspect ratio can be 9:16, 16:9, 1:1 or any custom W:H.
+              </p>
+            </div>
+            <div className="row modal-actions">
+              <button type="button" className="secondary" disabled={busy} onClick={() => setShowCreate(false)}>Cancel</button>
+              <button className="btn-primary" disabled={busy || !name.trim()} type="submit">
+                {busy ? 'Creating?' : 'Create project'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {bundles !== null && total > 0 && (

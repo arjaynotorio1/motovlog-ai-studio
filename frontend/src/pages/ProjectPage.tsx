@@ -78,12 +78,18 @@ function defaultTrackName(doc: PlanDoc, kind: TrackKind): string {
   }
 }
 
-function ensureTrack(doc: PlanDoc, kind: TrackKind): Track {
+function trackHeightFrom(appSettings: Record<string, any> | null | undefined): number {
+  const v = appSettings?.editor?.track_height
+  return v === 'compact' ? 40 : v === 'tall' ? 88 : 58
+}
+
+function ensureTrack(doc: PlanDoc, kind: TrackKind, height = 58): Track {
   const existing = doc.tracks.find((t) => t.kind === kind)
   if (existing) return existing
   const track: Track = {
     id: newId('trk'),
     kind,
+    height,
     name: defaultTrackName(doc, kind),
     locked: false,
     hidden: false,
@@ -121,7 +127,7 @@ export default function ProjectPage() {
   const [doc, setDocState] = useState<PlanDoc | null>(null)
   const [cursor, setCursor] = useState(1)
   const [maxRevision, setMaxRevision] = useState(1)
-  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved')
+  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error' | 'unsaved'>('saved')
   const [, setSavedAt] = useState(Date.now())
 
   const [tab, setTab] = useState<EditorTab>('media')
@@ -147,6 +153,17 @@ export default function ProjectPage() {
   const [rightW, setRightW] = useState(() => Number(window.localStorage.getItem('studio.editor.rightW') || 336))
   const [directorCollapsed, setDirectorCollapsed] = useState(() => window.localStorage.getItem('studio.editor.directorCollapsed') === '1')
 
+  const [appSettings, setAppSettings] = useState<Record<string, any> | null>(null)
+  const [renderSettingsOpen, setRenderSettingsOpen] = useState(false)
+  const [renderPreset, setRenderPreset] = useState<'1080p' | '4k' | 'custom'>('1080p')
+  const [renderFps, setRenderFps] = useState(0)
+  const [renderCrf, setRenderCrf] = useState(20)
+  const [renderBitrate, setRenderBitrate] = useState(192)
+  const [renderCodec, setRenderCodec] = useState<'h264' | 'hevc'>('h264')
+  const [renderWidth, setRenderWidth] = useState(0)
+  const [renderHeight, setRenderHeight] = useState(0)
+  const [renderFilename, setRenderFilename] = useState('')
+
   const [assetToDelete, setAssetToDelete] = useState<MediaAsset | null>(null)
   const [assetDeleting, setAssetDeleting] = useState(false)
   const [assetDeleteError, setAssetDeleteError] = useState('')
@@ -166,6 +183,7 @@ export default function ProjectPage() {
   assetsRef.current = assets
   const planReqRef = useRef(0)
   const saveChain = useRef<Promise<void>>(Promise.resolve())
+  const pendingSaveRef = useRef<PlanDoc | null>(null)
 
   const assetDur = useMemo(() => assetDurations(assets), [assets])
 
@@ -181,6 +199,7 @@ export default function ProjectPage() {
     try {
       const [p, m, mus] = await Promise.all([api.getProject(id), api.listMedia(id), api.listMusic(id)])
       setProject(p)
+      if (p.active_aspect) setAspect(p.active_aspect)
       setAssets(m.assets)
       setMusicFiles(mus.files)
     } catch (e: any) {
@@ -192,7 +211,16 @@ export default function ProjectPage() {
 
   useEffect(() => {
     loadProjectData()
+    api.getAppSettings().then(setAppSettings).catch(() => {})
   }, [loadProjectData])
+
+  useEffect(() => {
+    if (!id) return
+    const t = window.setInterval(() => {
+      api.listMedia(id).then((m) => setAssets(m.assets)).catch(() => {})
+    }, 12000)
+    return () => window.clearInterval(t)
+  }, [id])
 
   const loadPlan = useCallback(
     async (forAspect: Aspect) => {
@@ -249,13 +277,10 @@ export default function ProjectPage() {
     }
   }, [id])
 
-  const commitDoc = useCallback(
-    (next: PlanDoc, label: string) => {
+  const enqueueSave = useCallback(
+    (next: PlanDoc) => {
       if (!id) return
-      docRef.current = next
-      setDocState(next)
       setSaveState('saving')
-      void label
       const aspectForSave = next.aspect
       saveChain.current = saveChain.current.then(async () => {
         try {
@@ -268,7 +293,7 @@ export default function ProjectPage() {
           setSaveState('saved')
         } catch (e: any) {
           const conflict = e?.code === 'revision_conflict'
-          setError(conflict ? 'Timeline changed elsewhere ? reloaded the latest revision.' : `Save failed: ${e.message || 'unknown error'}`)
+          setError(conflict ? 'Timeline changed elsewhere - reloaded the latest revision.' : `Save failed: ${e.message || 'unknown error'}`)
           setSaveState(conflict ? 'saved' : 'error')
           try {
             const fresh = await api.getEditPlan(id, aspectRef.current)
@@ -286,9 +311,36 @@ export default function ProjectPage() {
     [id],
   )
 
+  const flushPendingSave = useCallback(async () => {
+    const pending = pendingSaveRef.current
+    if (!pending) {
+      await saveChain.current
+      return
+    }
+    pendingSaveRef.current = null
+    enqueueSave(pending)
+    await saveChain.current
+  }, [enqueueSave])
+
+  const commitDoc = useCallback(
+    (next: PlanDoc, label: string) => {
+      if (!id) return
+      docRef.current = next
+      setDocState(next)
+      void label
+      if (appSettings?.general?.autosave === false) {
+        pendingSaveRef.current = next
+        setSaveState('unsaved')
+        return
+      }
+      enqueueSave(next)
+    },
+    [id, appSettings, enqueueSave],
+  )
+
   const handleUndo = useCallback(async () => {
     if (!id) return
-    await saveChain.current
+    await flushPendingSave()
     if (cursorRef.current <= 1) return
     setPlaying(false)
     try {
@@ -302,11 +354,11 @@ export default function ProjectPage() {
     } catch (e: any) {
       setError(e.message || 'Nothing to undo')
     }
-  }, [id, setDocBoth])
+  }, [id, setDocBoth, flushPendingSave])
 
   const handleRedo = useCallback(async () => {
     if (!id) return
-    await saveChain.current
+    await flushPendingSave()
     if (cursorRef.current >= maxRevisionRef.current) return
     setPlaying(false)
     try {
@@ -320,7 +372,7 @@ export default function ProjectPage() {
     } catch (e: any) {
       setError(e.message || 'Nothing to redo')
     }
-  }, [id, setDocBoth])
+  }, [id, setDocBoth, flushPendingSave])
   const maxRevisionRef = useRef(maxRevision)
   maxRevisionRef.current = maxRevision
 
@@ -392,7 +444,7 @@ export default function ProjectPage() {
       }
       const next = clone(d)
       const wanted = trackId ? next.tracks.find((t) => t.id === trackId && compatibleTrack(t, 'media')) : null
-      const videoTrack = wanted ?? ensureTrack(next, 'video')
+      const videoTrack = wanted ?? ensureTrack(next, 'video', trackHeightFrom(appSettings))
       const dur = round3(srcDur)
       const start = resolveStart(videoTrack, new Set(), Math.max(0, desiredStart), dur)
       const lg = newId('lg')
@@ -415,7 +467,7 @@ export default function ProjectPage() {
       }
       videoTrack.clips.push(vclip)
       if (asset.has_audio && videoTrack.kind === 'video') {
-        const camTrack = ensureTrack(next, 'audio_camera')
+        const camTrack = ensureTrack(next, 'audio_camera', trackHeightFrom(appSettings))
         const astart = resolveStart(camTrack, new Set(), start, dur)
         const aclip: AudioClip = {
           id: newId('clp'),
@@ -434,7 +486,7 @@ export default function ProjectPage() {
       commitDoc(next, `Add '${asset.filename}'`)
       setSelectedClipId(vid)
     },
-    [commitDoc],
+    [commitDoc, appSettings],
   )
 
   const handleAddAssetAtPlayhead = useCallback(
@@ -475,7 +527,7 @@ export default function ProjectPage() {
       if (!cur) return
       const next = clone(cur)
       const wanted = trackId ? next.tracks.find((t) => t.id === trackId && t.kind === 'audio_music') : null
-      const track = wanted ?? ensureTrack(next, 'audio_music')
+      const track = wanted ?? ensureTrack(next, 'audio_music', trackHeightFrom(appSettings))
       const dur = round3(Math.min(total, 3600))
       const start = resolveStart(track, new Set(), Math.max(0, desiredStart), dur)
       const clip: MusicClip = {
@@ -493,7 +545,7 @@ export default function ProjectPage() {
       commitDoc(next, `Add music '${file}'`)
       setSelectedClipId(clip.id)
     },
-    [commitDoc, id],
+    [commitDoc, id, appSettings],
   )
 
   const handleAddMusicAtPlayhead = useCallback(
@@ -547,6 +599,24 @@ export default function ProjectPage() {
       }
     },
     [id, addAssetClip],
+  )
+
+  const handleLinkMusic = useCallback(
+    async (path: string): Promise<boolean> => {
+      if (!id) return false
+      setError('')
+      try {
+        const res = await api.linkMusic(id, path)
+        const mus = await api.listMusic(id)
+        setMusicFiles(mus.files)
+        setNotice(`Linked music '${res.filename}' in place (original stays at ${res.managed_path})`)
+        return true
+      } catch (e: any) {
+        setError(e.message || 'Link music failed')
+        return false
+      }
+    },
+    [id],
   )
 
   const handleRelinkAsset = useCallback(
@@ -711,7 +781,7 @@ export default function ProjectPage() {
     const d = docRef.current
     if (!d) return
     const next = clone(d)
-    const track = ensureTrack(next, 'title')
+    const track = ensureTrack(next, 'title', trackHeightFrom(appSettings))
     const dur = 2.5
     const start = resolveStart(track, new Set(), timeRef.current, dur)
     const clip: TitleClip = {
@@ -721,8 +791,8 @@ export default function ProjectPage() {
       duration_s: dur,
       text: 'New Title',
       style: {
-        size_px: 72,
-        color: '#ffffff',
+        size_px: Number(appSettings?.editor?.title_size_px || 72),
+        color: String(appSettings?.editor?.title_color || '#ffffff'),
         background: '#000000',
         background_opacity: 0.55,
         position: 'center',
@@ -735,7 +805,7 @@ export default function ProjectPage() {
     commitDoc(next, 'Add title')
     setSelectedClipId(clip.id)
     setTab('titles')
-  }, [commitDoc])
+  }, [commitDoc, appSettings])
 
   const handleUpdateTitle = useCallback(
     (clipId: string, patch: Record<string, unknown>, label: string) => {
@@ -771,7 +841,7 @@ export default function ProjectPage() {
   )
 
   const handleTransition = useCallback(
-    (clipId: string, edge: 'in' | 'out', enabled: boolean, duration: number) => {
+    (clipId: string, edge: 'in' | 'out' | 'between', enabled: boolean, duration: number, alignment: 'center' | 'start' | 'end' = 'center') => {
       const d = docRef.current
       if (!d) return
       const next = clone(d)
@@ -779,8 +849,19 @@ export default function ProjectPage() {
       if (!ref || ref.clip.kind !== 'media') return
       const clip = ref.clip as MediaClip
       const dur = round3(Math.max(0.05, Math.min(duration, Math.max(0.05, clip.duration_s / 2))))
-      if (edge === 'in') clip.transition_in = enabled ? { type: 'fade', duration_s: dur } : null
-      else clip.transition_out = enabled ? { type: 'fade', duration_s: dur } : null
+      if (edge === 'between') {
+        const ordered = ref.track.clips.filter((c): c is MediaClip => c.kind === 'media').slice().sort((a, b) => a.timeline_start_s - b.timeline_start_s)
+        const idx = ordered.findIndex((c) => c.id === clip.id)
+        const nxt = idx >= 0 ? ordered[idx + 1] : null
+        if (!nxt) { setError('No adjacent next clip on this track.'); return }
+        const nd = round3(Math.max(0.05, Math.min(dur, Math.max(0.05, nxt.duration_s / 2))))
+        clip.transition_out = enabled ? { type: 'fade', duration_s: dur, alignment } : null
+        nxt.transition_in = enabled ? { type: 'fade', duration_s: nd, alignment } : null
+        commitDoc(next, enabled ? 'Add fade between clips' : 'Remove fade between clips')
+        return
+      }
+      if (edge === 'in') clip.transition_in = enabled ? { type: 'fade', duration_s: dur, alignment } : null
+      else clip.transition_out = enabled ? { type: 'fade', duration_s: dur, alignment } : null
       commitDoc(next, enabled ? `Add fade ${edge}` : `Remove fade ${edge}`)
     },
     [commitDoc],
@@ -801,7 +882,7 @@ export default function ProjectPage() {
       const fx: Effect = {
         id: newId('fx'),
         type,
-        params: type === 'grayscale' || type === 'vignette' ? {} : { value },
+        params: type === 'grayscale' || type === 'vignette' || type === 'stabilize' ? {} : { value },
       }
       clip.effects.push(fx)
       commitDoc(next, `Add effect '${type}'`)
@@ -1042,6 +1123,7 @@ export default function ProjectPage() {
       const track: Track = {
         id: newId('trk'),
         kind,
+        height: trackHeightFrom(appSettings),
         name: defaultTrackName(next, kind),
         locked: false,
         hidden: false,
@@ -1054,7 +1136,7 @@ export default function ProjectPage() {
       next.tracks.push(track)
       commitDoc(next, `Add ${kind} track`)
     },
-    [commitDoc],
+    [commitDoc, appSettings],
   )
 
   const handleRemoveTrack = useCallback(
@@ -1134,14 +1216,38 @@ export default function ProjectPage() {
       setError('The timeline is empty — add at least one clip before rendering.')
       return
     }
-    await saveChain.current
+    await flushPendingSave()
     setPlaying(false)
     setRendering(true)
     setError('')
     try {
+      const renderOptions: Record<string, unknown> = {
+        platform: project?.platform ?? 'instagram_reels',
+        aspect: d.aspect,
+      }
+      if (renderPreset === '4k') {
+        if (d.width === d.height) {
+          renderOptions.width = 2160
+          renderOptions.height = 2160
+        } else if (d.height > d.width) {
+          renderOptions.width = 2160
+          renderOptions.height = 3840
+        } else {
+          renderOptions.width = 3840
+          renderOptions.height = 2160
+        }
+      } else if (renderPreset === 'custom' && renderWidth > 0 && renderHeight > 0) {
+        renderOptions.width = Math.round(renderWidth)
+        renderOptions.height = Math.round(renderHeight)
+      }
+      if (renderFps > 0) renderOptions.fps = renderFps
+      if (renderCrf !== 20) renderOptions.crf = renderCrf
+      if (renderBitrate !== 192) renderOptions.audio_bitrate = renderBitrate
+      if (renderCodec !== 'h264') renderOptions.codec = renderCodec
+      if (renderFilename.trim()) renderOptions.output_filename = renderFilename.trim()
       const job = await api.createJob(id, {
         job_type: 'timeline',
-        options: { platform: project?.platform ?? 'instagram_reels', aspect: d.aspect },
+        options: renderOptions,
       })
       setRenderJob(job)
       setNotice('Timeline render queued. Progress will appear here; final export unlocks after approval.')
@@ -1150,7 +1256,7 @@ export default function ProjectPage() {
     } finally {
       setRendering(false)
     }
-  }, [id, project?.platform])
+  }, [id, project?.platform, renderPreset, renderWidth, renderHeight, renderFps, renderCrf, renderBitrate, renderCodec, renderFilename, flushPendingSave])
 
   useEffect(() => {
     if (!renderJob || !['queued', 'running'].includes(renderJob.status)) return
@@ -1325,7 +1431,7 @@ export default function ProjectPage() {
 
   const currentDoc = doc
   const duration = currentDoc ? timelineDuration(currentDoc) : 0
-  const saveLabel = saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Save failed' : 'Saved just now'
+  const saveLabel = saveState === 'saving' ? 'Saving...' : saveState === 'error' ? 'Save failed' : saveState === 'unsaved' ? 'Unsaved - click to save' : 'Saved just now'
 
   if (loading && !project) {
     return <div className="editor-fallback muted">Loading editor…</div>
@@ -1380,28 +1486,29 @@ export default function ProjectPage() {
             <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M12.5 5 16 8.5 12.5 12" strokeLinecap="round" strokeLinejoin="round" /><path d="M15.5 8.5h-7a4 4 0 0 0 0 8H11" strokeLinecap="round" /></svg>
           </button>
         </div>
-        <div className={`nle-savepill ${saveState}`} title={`Revision ${cursor} of ${maxRevision}`}>
-          <span className="nle-save-check" aria-hidden="true">✓</span>
+        <button
+          type="button"
+          className={`nle-savepill ${saveState}`}
+          title={`Revision ${cursor} of ${maxRevision} - click to save now`}
+          aria-label="Save timeline now"
+          onClick={() => { void flushPendingSave(); setNotice('Timeline saved.') }}
+        >
+          <span className="nle-save-check" aria-hidden="true">OK</span>
           <span className="nle-save-label">Save</span>
           <span className="nle-save-state">{saveLabel}</span>
-        </div>
+        </button>
         <div className="nle-aspects" role="group" aria-label="Aspect versions">
-          <button
-            type="button"
-            className={aspect === '16:9' ? 'active' : ''}
-            onClick={() => switchAspect('16:9')}
-            title="Edit the 16:9 version"
-          >
-            16:9
-          </button>
-          <button
-            type="button"
-            className={aspect === '9:16' ? 'active' : ''}
-            onClick={() => switchAspect('9:16')}
-            title="Edit the 9:16 version"
-          >
-            9:16
-          </button>
+          {Array.from(new Set(['16:9', '9:16', '1:1', project?.active_aspect || aspect, aspect])).filter(Boolean).map((a) => (
+            <button
+              key={a}
+              type="button"
+              className={aspect === a ? 'active' : ''}
+              onClick={() => switchAspect(a)}
+              title={`Edit the ${a} version`}
+            >
+              {a}
+            </button>
+          ))}
         </div>
         <div className="nle-project-menu-wrap">
           <button
@@ -1432,6 +1539,15 @@ export default function ProjectPage() {
             </div>
           )}
         </div>
+        <button
+          type="button"
+          className="nle-icon-btn"
+          onClick={() => setRenderSettingsOpen(true)}
+          title="Render settings (resolution, FPS, CRF, codec, audio)"
+          aria-label="Render settings"
+        >
+          ?
+        </button>
         <button
           type="button"
           className="nle-render-btn"
@@ -1496,7 +1612,12 @@ export default function ProjectPage() {
             <button type="button" className="secondary btn-xs" onClick={cancelRenderJob}>Cancel</button>
           )}
           {['failed', 'cancelled'].includes(renderJob.status) && (
-            <button type="button" className="secondary btn-xs" onClick={retryRenderJob}>Retry</button>
+            <>
+              <button type="button" className="secondary btn-xs" onClick={retryRenderJob}>Retry</button>
+              <button type="button" className="secondary btn-xs" onClick={() => setTab('media')}>Open Media / Relink</button>
+              <Link to="/renders" className="secondary btn-xs">Job log / history</Link>
+              <Link to="/settings?tab=performance" className="secondary btn-xs">Encoder / proxy settings</Link>
+            </>
           )}
           <button type="button" className="nle-icon-btn nle-render-close" onClick={() => setRenderJob(null)} aria-label="Hide render status" title="Hide">×</button>
         </div>
@@ -1527,6 +1648,7 @@ export default function ProjectPage() {
             uploadingMusic={uploadingMusic}
             onUploadMusic={handleUploadMusic}
             onAddMusicAtPlayhead={handleAddMusicAtPlayhead}
+            onLinkMusic={handleLinkMusic}
             musicDur={musicDur}
             onMusicDuration={(file, dur) => setMusicDur((prev) => (prev[file] ? prev : { ...prev, [file]: dur }))}
             doc={currentDoc}
@@ -1556,6 +1678,7 @@ export default function ProjectPage() {
               onSeek={(t) => setTime(Math.max(0, Math.min(t, duration)))}
               onTogglePlay={togglePlay}
               onFramingCommit={handleFramingCommit}
+              previewQuality={String(appSettings?.editor?.preview_quality || 'proxy-auto')}
             />
             <Timeline
               projectId={id!}
@@ -1593,6 +1716,8 @@ export default function ProjectPage() {
               onSetClipVolume={handleClipVolume}
               canPaste={true}
               onOpenPanel={(p) => setTab(p)}
+              initialZoom={Number(appSettings?.editor?.timeline_zoom || 32)}
+              defaultSnap={appSettings?.editor?.snapping !== false}
             />
           </main>
           <div className="nle-splitter" role="separator" aria-orientation="vertical" aria-label="Resize Director panel" onPointerDown={beginResize('right')} />
@@ -1612,6 +1737,55 @@ export default function ProjectPage() {
         </div>
       )}
 
+      {renderSettingsOpen && (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Render settings" onMouseDown={(e) => { if (e.target === e.currentTarget) setRenderSettingsOpen(false) }}>
+          <div className="modal-card">
+            <div className="modal-title">Render settings</div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <label className="editor-field">Preset
+                <select value={renderPreset} onChange={(e) => setRenderPreset(e.target.value as '1080p' | '4k' | 'custom')}>
+                  <option value="1080p">1080p H.264 (aspect default 1080x1920 / 1920x1080)</option>
+                  <option value="4k">4K (2160x3840 / 3840x2160)</option>
+                  <option value="custom">Custom resolution</option>
+                </select>
+              </label>
+              {renderPreset === 'custom' && (
+                <div className="row" style={{ gap: 8 }}>
+                  <label className="editor-field">Width (even px)<input type="number" min={240} max={7680} step={2} value={renderWidth || ''} onChange={(e) => setRenderWidth(Number(e.target.value))} /></label>
+                  <label className="editor-field">Height (even px)<input type="number" min={240} max={7680} step={2} value={renderHeight || ''} onChange={(e) => setRenderHeight(Number(e.target.value))} /></label>
+                </div>
+              )}
+              <div className="row" style={{ gap: 8 }}>
+                <label className="editor-field">FPS
+                  <select value={renderFps} onChange={(e) => setRenderFps(Number(e.target.value))}>
+                    <option value={0}>Timeline default ({currentDoc?.fps || 30})</option>
+                    {[24, 25, 30, 50, 60].map((f) => <option key={f} value={f}>{f}</option>)}
+                  </select>
+                </label>
+                <label className="editor-field">Codec
+                  <select value={renderCodec} onChange={(e) => setRenderCodec(e.target.value as 'h264' | 'hevc')}>
+                    <option value="h264">H.264</option><option value="hevc">H.265 / HEVC</option>
+                  </select>
+                </label>
+                <label className="editor-field">CRF quality (14 best - 32 fast)<input type="number" min={14} max={32} value={renderCrf} onChange={(e) => setRenderCrf(Number(e.target.value))} /></label>
+                <label className="editor-field">Audio bitrate
+                  <select value={renderBitrate} onChange={(e) => setRenderBitrate(Number(e.target.value))}>
+                    {[96, 128, 192, 256].map((b) => <option key={b} value={b}>{b} kbps</option>)}
+                  </select>
+                </label>
+              </div>
+              <label className="editor-field">Output filename (optional, saved under project FINAL/)
+                <input placeholder={aspect === '9:16' ? 'Vertical_9x16.mp4' : aspect === '16:9' ? 'Landscape_16x9.mp4' : aspect === '1:1' ? 'Square_1x1.mp4' : `timeline_${aspect.replace(':', 'x')}.mp4`} value={renderFilename} onChange={(e) => setRenderFilename(e.target.value)} />
+              </label>
+              <p className="muted small" style={{ margin: 0 }}>Container: MP4. Output folder: project FINAL/. The active aspect version and saved revision are used.</p>
+            </div>
+            <div className="row modal-actions">
+              <button type="button" className="secondary" onClick={() => { setRenderPreset('1080p'); setRenderFps(0); setRenderCrf(20); setRenderBitrate(192); setRenderCodec('h264'); setRenderWidth(0); setRenderHeight(0); setRenderFilename('') }}>Reset defaults</button>
+              <button type="button" className="btn-primary" onClick={() => setRenderSettingsOpen(false)}>Done</button>
+            </div>
+          </div>
+        </div>
+      )}
       {projectSettingsOpen && project && (
         <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="Project settings" onMouseDown={(e) => { if (e.target === e.currentTarget && !savingProject) setProjectSettingsOpen(false) }}>
           <div className="modal-card">

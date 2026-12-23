@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Body, Depends, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
@@ -6,6 +6,7 @@ from ..db import get_db
 from ..editor import service
 from ..editor.plan import ASPECTS, PlanDoc
 from ..editor.service import PlanError
+from ..schemas import CopyPlanRequest, EditPlanPut
 from .helpers import error
 from .routes_projects import get_project_or_404
 
@@ -33,21 +34,27 @@ def get_plan(project_id: str, aspect: str | None = Query(default=None), db: Sess
 @router.put("")
 def put_plan(
     project_id: str,
-    body: dict = Body(...),
+    body: EditPlanPut,
     aspect: str | None = Query(default=None),
     db: Session = Depends(get_db),
 ):
     project = get_project_or_404(project_id, db)
     expected_revision = None
-    if isinstance(body, dict) and isinstance(body.get("doc"), dict):
-        data = body.get("doc")
-        if body.get("expected_revision") is not None:
+    actor = "user"
+    if isinstance(body.doc, dict):
+        data = body.doc
+        expected_revision = body.expected_revision
+        actor = body.actor or "user"
+    else:
+        extra = dict(body.model_extra or {})
+        expected_revision = body.expected_revision if body.expected_revision is not None else extra.pop("expected_revision", None)
+        actor = body.actor or str(extra.pop("actor", None) or "user")
+        if expected_revision is not None:
             try:
-                expected_revision = int(body["expected_revision"])
+                expected_revision = int(expected_revision)
             except (TypeError, ValueError):
                 raise error(422, "invalid_revision", "expected_revision must be an integer")
-    else:
-        data = body
+        data = extra
     try:
         doc = PlanDoc.model_validate(data)
     except ValidationError as exc:
@@ -67,7 +74,7 @@ def put_plan(
         return service.save_doc(
             db, project, doc.aspect, doc, source="edit",
             expected_revision=expected_revision,
-            actor=str((body.get("actor") if isinstance(body, dict) else None) or "user"),
+            actor=actor,
         )
     except service.RevisionConflict as exc:
         raise error(409, "revision_conflict", str(exc))
@@ -98,9 +105,9 @@ def plan_revisions(project_id: str, aspect: str | None = Query(default=None), db
 
 
 @router.post("/copy")
-def copy_plan(project_id: str, body: dict = Body(...), db: Session = Depends(get_db)):
+def copy_plan(project_id: str, body: CopyPlanRequest, db: Session = Depends(get_db)):
     project = get_project_or_404(project_id, db)
     try:
-        return service.copy_aspect(db, project, body.get("from"), body.get("to"))
+        return service.copy_aspect(db, project, body.from_aspect, body.to_aspect)
     except PlanError as exc:
         raise error(422, "copy_failed", str(exc))

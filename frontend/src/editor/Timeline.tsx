@@ -99,6 +99,8 @@ interface TimelineProps {
   onSetClipVolume?: (clipId: string, volume: number) => void
   canPaste?: boolean
   onOpenPanel?: (panel: 'media' | 'audio' | 'titles' | 'transitions' | 'effects') => void
+  initialZoom?: number
+  defaultSnap?: boolean
 }
 
 function IconBtn({
@@ -167,23 +169,42 @@ export default function Timeline(props: TimelineProps) {
     onSetClipVolume,
     canPaste,
     onOpenPanel,
+    initialZoom,
+    defaultSnap,
   } = props
 
-  const [pxPerSec, setPxPerSec] = useState(32)
+  const [pxPerSec, setPxPerSec] = useState(() => Math.max(6, Math.min(200, initialZoom || 32)))
   const [overrides, setOverrides] = useState<Record<string, ClipOverride>>({})
   const [snapLine, setSnapLine] = useState<number | null>(null)
   const [dragOverTrack, setDragOverTrack] = useState<string | null>(null)
   const [addTrackOpen, setAddTrackOpen] = useState(false)
   const [scrubbing, setScrubbing] = useState(false)
-  const [snapEnabled, setSnapEnabled] = useState(true)
+  const [snapEnabled, setSnapEnabled] = useState(defaultSnap !== false)
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; clipId: string } | null>(null)
   const snapEnabledRef = useRef(snapEnabled)
   snapEnabledRef.current = snapEnabled
 
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const [viewport, setViewport] = useState({ left: 0, width: 1200 })
   const lanesRef = useRef<HTMLDivElement | null>(null)
   const laneEls = useRef<Map<string, HTMLDivElement>>(new Map())
   const dragRef = useRef<DragState | null>(null)
+  const updateViewport = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) return
+    setViewport((prev) => (prev.left === el.scrollLeft && prev.width === el.clientWidth ? prev : { left: el.scrollLeft, width: el.clientWidth }))
+  }, [])
+  useEffect(() => {
+    updateViewport()
+    const el = scrollRef.current
+    if (!el || typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', updateViewport)
+      return () => window.removeEventListener('resize', updateViewport)
+    }
+    const ro = new ResizeObserver(updateViewport)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [updateViewport])
   const pxRef = useRef(pxPerSec)
   pxRef.current = pxPerSec
   const docRef = useRef(doc)
@@ -200,6 +221,10 @@ export default function Timeline(props: TimelineProps) {
   const duration = timelineDuration(doc)
   const tracks = useMemo(() => displayTracks(doc), [doc])
   const laneWidth = Math.max(480, Math.round((Math.max(duration, 12) + 3) * pxPerSec))
+  const visLeftS = Math.max(0, (viewport.left - 500) / pxPerSec)
+  const visRightS = (viewport.left + viewport.width + 500) / pxPerSec
+  const clipVisible = (c: { timeline_start_s: number; duration_s: number }) =>
+    c.timeline_start_s + c.duration_s >= visLeftS && c.timeline_start_s <= visRightS
   const step = rulerStep(pxPerSec)
   const ticks: number[] = []
   for (let t = 0; t <= duration + step; t += step) ticks.push(round3(t))
@@ -838,10 +863,10 @@ export default function Timeline(props: TimelineProps) {
           ))}
         </div>
 
-        <div className="nle-tl-scroll" ref={scrollRef}>
+        <div className="nle-tl-scroll" ref={scrollRef} onScroll={updateViewport}>
           <div className="nle-lanes" ref={lanesRef} style={{ width: laneWidth }}>
             <div className="nle-ruler" onPointerDown={startScrub}>
-              {ticks.map((t) => (
+              {ticks.filter((t) => t >= visLeftS - 5 && t <= visRightS + 5).map((t) => (
                 <span key={t} className="nle-tick" style={{ left: Math.round(t * pxPerSec) }}>
                   {fmtTime(t)}
                 </span>
@@ -856,12 +881,12 @@ export default function Timeline(props: TimelineProps) {
               const here = track.clips
                 .filter((c) => {
                   const ov = overrides[c.id]
-                  return !ov || !ov.trackId || ov.trackId === track.id
+                  return (!ov || !ov.trackId || ov.trackId === track.id) && clipVisible(c)
                 })
               const movingIn = Object.entries(overrides)
                 .filter(([id, ov]) => ov.trackId === track.id && !track.clips.some((c) => c.id === id))
                 .map(([id, ov]) => ({ clip: allClips.get(id) as Clip | undefined, ov }))
-                .filter((x) => Boolean(x.clip))
+                .filter((x) => Boolean(x.clip) && clipVisible({ timeline_start_s: x.ov.timeline_start_s, duration_s: x.ov.duration_s }))
               const laneCls = `nle-lane lane-${track.kind} ${track.hidden ? 'lane-hidden' : ''} ${dragOverTrack === track.id ? 'drop-target' : ''}`
               return (
                 <div

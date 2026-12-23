@@ -39,6 +39,8 @@ export default function ApprovalsPage() {
   const [qcReport, setQcReport] = useState<Record<string, unknown> | null>(null)
   const [qcPending, setQcPending] = useState(false)
   const [videoMeta, setVideoMeta] = useState<{ width: number; height: number; duration: number } | null>(null)
+  const [artifactProbe, setArtifactProbe] = useState<Awaited<ReturnType<typeof api.artifactProbe>> | null>(null)
+  const videoRef = useRef<HTMLVideoElement | null>(null)
   const [approveDialog, setApproveDialog] = useState<ReviewItem | null>(null)
   const [approveBusy, setApproveBusy] = useState(false)
   const [exportDir, setExportDir] = useState('')
@@ -117,10 +119,38 @@ export default function ApprovalsPage() {
       setQcReport(null)
       return
     }
+    setArtifactProbe(null)
     const qcArt = latestQcArtifact(selected.bundle.artifacts)
     if (qcArt) api.qcReport(qcArt.id).then(setQcReport)
     else setQcReport(null)
+    api.artifactProbe(selected.finalId).then(setArtifactProbe).catch(() => {})
   }, [selected])
+
+  const qcBlockerCount = (() => {
+    if (!qcReport) return 0
+    const explicit = Array.isArray((qcReport as any).blockers) ? (qcReport as any).blockers.length : 0
+    if (explicit > 0) return explicit
+    const issues = Array.isArray((qcReport as any).issues) ? (qcReport as any).issues as any[] : []
+    return issues.filter((iss) => ['blocker', 'critical', 'error', 'high', 'fail'].includes(String(iss?.severity ?? '').toLowerCase())).length
+  })()
+  const qcPassed = Boolean(qcReport) && String((qcReport as any)?.status || '').toUpperCase() === 'PASS' && qcBlockerCount === 0
+
+  const captureReviewSnapshot = () => {
+    const video = videoRef.current
+    if (!video || !video.videoWidth) return
+    try {
+      const canvas = document.createElement('canvas')
+      canvas.width = video.videoWidth
+      canvas.height = video.videoHeight
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      ctx.drawImage(video, 0, 0)
+      const a = document.createElement('a')
+      a.href = canvas.toDataURL('image/png')
+      a.download = `${selected?.bundle.project.slug || 'render'}-snapshot.png`
+      a.click()
+    } catch { /* snapshot best effort */ }
+  }
 
   async function decide(item: ReviewItem, decision: 'approved' | 'rejected') {
     setBusy(item.finalId)
@@ -286,6 +316,7 @@ export default function ApprovalsPage() {
                 <div className="rx-video-frame">
                   <video
                     key={selected.finalId}
+                    ref={videoRef}
                     controls
                     preload="metadata"
                     aria-label={`Preview of ${selected.bundle.project.name} latest final`}
@@ -295,6 +326,13 @@ export default function ApprovalsPage() {
                       setVideoMeta({ width: v.videoWidth, height: v.videoHeight, duration: v.duration })
                     }}
                   />
+                </div>
+                <div className="row" style={{ gap: 6, marginTop: 6 }}>
+                  <button type="button" className="secondary btn-xs" onClick={() => void videoRef.current?.requestFullscreen?.().catch(() => {})}>Fullscreen</button>
+                  <button type="button" className="secondary btn-xs" onClick={captureReviewSnapshot}>Snapshot PNG</button>
+                  {!qcReport && <span className="muted small">Run QC before approval</span>}
+                  {qcReport && !qcPassed && <span className="error small">QC gate: resolve blockers before approving</span>}
+                  {qcPassed && <span className="muted small">QC passed - ready for approval</span>}
                 </div>
 
                 {selected.decision && selected.decisionAt && (
@@ -325,7 +363,8 @@ export default function ApprovalsPage() {
                       <button
                         type="button"
                         className="btn-primary"
-                        disabled={busy === selected.finalId}
+                        disabled={busy === selected.finalId || !qcPassed}
+                        title={qcPassed ? 'Approve this render' : 'Run QC and clear blockers before approving'}
                         onClick={() => setApproveDialog(selected)}
                       >
                         Approve &amp; Export
@@ -429,30 +468,36 @@ export default function ApprovalsPage() {
                 </div>
                 <div className="rx-export-grid">
                   <div className="set-item">
-                    <span className="set-item-label">Format</span>
-                    <span className="set-item-value">MP4 (H.264)</span>
+                    <span className="set-item-label">Format / codec</span>
+                    <span className="set-item-value">{artifactProbe ? `${String(artifactProbe.format_name || 'mp4')} / ${String(artifactProbe.vcodec || '-').toUpperCase()}` : 'MP4'}</span>
                   </div>
                   <div className="set-item">
-                    <span className="set-item-label">Resolution</span>
+                    <span className="set-item-label">Resolution / FPS</span>
                     <span className="set-item-value">
-                      {videoMeta ? `${videoMeta.width} × ${videoMeta.height}` : '—'}
+                      {artifactProbe?.width ? `${artifactProbe.width} x ${artifactProbe.height} @ ${Number(artifactProbe.fps || 0).toFixed(2)} fps` : videoMeta ? `${videoMeta.width} x ${videoMeta.height}` : '-'}
                     </span>
                   </div>
                   <div className="set-item">
                     <span className="set-item-label">Aspect ratio</span>
                     <span className="set-item-value">
-                      {videoMeta
-                        ? videoMeta.height > videoMeta.width
-                          ? '9:16 (Vertical)'
-                          : '16:9 (Landscape)'
-                        : '—'}
+                      {artifactProbe?.width && artifactProbe?.height
+                        ? `${(artifactProbe.width / artifactProbe.height).toFixed(3)} (${artifactProbe.width === artifactProbe.height ? 'square' : artifactProbe.height > artifactProbe.width ? 'vertical' : 'landscape'})`
+                        : videoMeta ? `${(videoMeta.width / videoMeta.height).toFixed(3)}` : '-'}
                     </span>
                   </div>
                   <div className="set-item">
                     <span className="set-item-label">Runtime</span>
                     <span className="set-item-value">
-                      {videoMeta ? `${videoMeta.duration.toFixed(1)}s` : '—'}
+                      {artifactProbe?.duration_s ? `${Number(artifactProbe.duration_s).toFixed(2)}s` : videoMeta ? `${videoMeta.duration.toFixed(1)}s` : '-'}
                     </span>
+                  </div>
+                  <div className="set-item">
+                    <span className="set-item-label">Audio</span>
+                    <span className="set-item-value">{artifactProbe ? (artifactProbe.acodec ? `${artifactProbe.acodec} ${artifactProbe.channels || ''}ch ${artifactProbe.sample_rate || ''}Hz` : 'none') : '-'}</span>
+                  </div>
+                  <div className="set-item">
+                    <span className="set-item-label">Pix fmt / bitrate</span>
+                    <span className="set-item-value">{artifactProbe ? `${artifactProbe.pix_fmt || '-'} / ${artifactProbe.bit_rate ? `${Math.round(artifactProbe.bit_rate / 1000)} kbps` : '-'}` : '-'}</span>
                   </div>
                 </div>
                 {selected.revisionId != null && (

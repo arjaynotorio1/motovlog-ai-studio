@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from ..api.helpers import error
 from ..config import LOGS_DIR, PLATFORMS, settings
+from ..editor.plan import is_valid_aspect
 from ..models import (
     Approval,
     Artifact,
@@ -44,12 +45,12 @@ ALLOWED_EDIT_OPS = {
 READ_TOOLS = {
     "get_project_state", "get_jobs", "get_job", "get_job_log", "get_app_logs", "get_qc_report",
     "get_render_report", "get_artifacts", "get_publish_jobs", "get_health", "get_timeline",
-    "get_analysis", "inspect_render",
+    "get_analysis", "inspect_render", "find_pauses",
 }
 AUTO_ACTIONS = {
     "edit_timeline", "undo_timeline", "redo_timeline", "copy_aspect", "render_timeline",
     "create_fast_job", "qc_check", "cancel_job", "retry_job", "refresh_analysis", "generate_caption",
-    "set_active_aspect",
+    "set_active_aspect", "create_montage",
 }
 PROPOSED_ACTIONS = {
     "approve_artifact", "reject_artifact", "publish", "retry_publish", "cancel_publish",
@@ -691,6 +692,48 @@ def _tool_analysis(db: Session, project: Project, action: dict, provider) -> dic
     return {"ok": True, "summary": f"Read footage analysis for {len(out)} clip(s)", "assets": out}
 
 
+def _tool_find_pauses(db: Session, project: Project, action: dict) -> dict:
+    import re as _re
+    import shutil as _shutil
+    import subprocess as _sub
+    assets = db.scalars(select(MediaAsset).where(MediaAsset.project_id == project.id).order_by(MediaAsset.created_at)).all()
+    if action.get("asset_id"):
+        assets = [a for a in assets if a.id == action["asset_id"]]
+    threshold = float(action.get("noise_db") or -35.0)
+    min_s = max(0.15, min(5.0, float(action.get("min_pause_s") or 0.35)))
+    out = []
+    ff = _shutil.which("ffmpeg") or "ffmpeg"
+    for a in assets:
+        p = Path(a.managed_path)
+        if not p.is_file():
+            out.append({"asset_id": a.id, "filename": p.name, "missing": True, "pauses": [], "error": "source missing"})
+            continue
+        try:
+            proc = _sub.run(
+                [ff, "-hide_banner", "-nostats", "-i", str(p),
+                 "-af", f"silencedetect=noise={threshold}dB:d={min_s}", "-f", "null", "-"],
+                capture_output=True, text=True, timeout=180,
+            )
+            text = (proc.stderr or "") + (proc.stdout or "")
+        except Exception as exc:  # noqa: BLE001
+            out.append({"asset_id": a.id, "filename": p.name, "pauses": [], "error": str(exc)})
+            continue
+        starts: list[float] = []
+        pauses = []
+        for m in _re.finditer(r"silence_(start|end):\s*([0-9.]+)", text):
+            if m.group(1) == "start":
+                starts.append(float(m.group(2)))
+            elif starts:
+                st = starts.pop(0)
+                en = float(m.group(2))
+                pauses.append({"start_s": round(st, 3), "end_s": round(en, 3), "duration_s": round(en - st, 3)})
+        out.append({"asset_id": a.id, "filename": p.name, "noise_db": threshold,
+                    "min_pause_s": min_s, "pauses": pauses[:60], "pause_count": len(pauses)})
+    return {"ok": True, "summary": f"Found pauses in {len(out)} clip(s)",
+            "assets": out,
+            "hint": "Use pause intervals to trim or split silent sections; preserve engine audio where desired."}
+
+
 def run_read_tool(db: Session, project: Project, action: dict, provider=None) -> dict:
     atype = action.get("type")
     key = provider[2] if provider else None
@@ -717,6 +760,8 @@ def run_read_tool(db: Session, project: Project, action: dict, provider=None) ->
             return _tool_health(db, project)
         if atype == "get_timeline":
             return _tool_timeline(db, project)
+        if atype == "find_pauses":
+            return _tool_find_pauses(db, project, action)
         if atype == "get_analysis":
             return _tool_analysis(db, project, action, provider)
         if atype == "inspect_render":
@@ -777,8 +822,8 @@ def _c_aspect(raw: dict, key: str, required: bool = False) -> str | None:
     v = _c_str(raw, key, 8, required=required)
     if v is None:
         return None
-    if v not in ASPECTS:
-        raise ValueError(f"{key} must be one of {list(ASPECTS)}")
+    if not is_valid_aspect(v):
+        raise ValueError(f"{key} must be W:H such as 9:16, 16:9, 1:1 or 4:5")
     return v
 
 
@@ -810,6 +855,21 @@ def validate_action(raw: Any) -> tuple[dict | None, str | None]:
             if raw.get("expected_revision") is not None:
                 out["expected_revision"] = _c_int(raw, "expected_revision", 0, 1000000)
             return out, None
+
+        if atype == "create_montage":
+            ids = raw.get("asset_ids")
+            if not isinstance(ids, list) or not (1 <= len(ids) <= 20):
+                return None, "create_montage needs asset_ids list (1-20)"
+            cleaned_ids = []
+            for aid in ids:
+                s = _c_str({"asset_id": aid}, "asset_id", 64, required=True)
+                if s not in cleaned_ids:
+                    cleaned_ids.append(s)
+            dur = float(raw.get("clip_duration_s") or 3.0)
+            if not (0.5 <= dur <= 20.0):
+                return None, "clip_duration_s must be within 0.5-20 seconds"
+            return {"type": "create_montage", "asset_ids": cleaned_ids,
+                    "clip_duration_s": round(dur, 3), "aspect": _c_aspect(raw, "aspect")}, None
 
         if atype == "create_fast_job":
             options = raw.get("options") or {}
@@ -929,6 +989,12 @@ def validate_action(raw: Any) -> tuple[dict | None, str | None]:
             return {"type": atype}, None
         if atype == "get_timeline":
             return {"type": atype}, None
+        if atype == "find_pauses":
+            return {
+                "type": atype, "asset_id": _c_str(raw, "asset_id", 64),
+                "noise_db": _c_int(raw, "noise_db", -60, -10, -35),
+                "min_pause_s": _c_int(raw, "min_pause_s", 0, 5, 1),
+            }, None
         if atype == "get_analysis":
             return {"type": atype, "asset_id": _c_str(raw, "asset_id", 64)}, None
         if atype == "inspect_render":
@@ -1066,8 +1132,8 @@ def execute_auto(db: Session, project: Project, action: dict, provider=None) -> 
         if atype == "set_active_aspect":
             from ..editor import service as plan_service
             aspect = action.get("aspect")
-            if aspect not in ("9:16", "16:9"):
-                return {"ok": False, "error": "aspect must be 9:16 or 16:9", "summary": "Invalid aspect"}
+            if not is_valid_aspect(aspect):
+                return {"ok": False, "error": "aspect must be W:H such as 9:16, 16:9, 1:1 or 4:5", "summary": "Invalid aspect"}
             st = plan_service.get_state(db, project)
             st.active_aspect = aspect
             st.updated_at = utcnow_iso()
@@ -1078,6 +1144,56 @@ def execute_auto(db: Session, project: Project, action: dict, provider=None) -> 
                 "summary": f"Active edit variant switched to {aspect}",
                 "result": {"aspect": aspect, "active_aspect": aspect},
             }
+
+        if atype == "create_montage":
+            from ..editor import service as plan_service
+            from ..editor.plan import AudioClip, MediaClip, Track, new_id, timeline_duration
+            try:
+                st = plan_service.get_state(db, project)
+                aspect, doc, _meta = plan_service.get_or_create_doc(db, project, action.get("aspect") or st.active_aspect)
+                assets = {a.id: a for a in db.scalars(select(MediaAsset).where(MediaAsset.project_id == project.id)).all()}
+                clip_dur = float(action.get("clip_duration_s") or 3.0)
+                tracks = doc.model_copy(deep=True)
+                vt = next((t for t in tracks.tracks if t.kind == "video"), None)
+                if vt is None:
+                    vt = Track(id=new_id("trk"), kind="video", name="V1 \u2022 Video")
+                    tracks.tracks.insert(0, vt)
+                vt.clips = []
+                cam = next((t for t in tracks.tracks if t.kind == "audio_camera"), None)
+                if cam is not None:
+                    cam.clips = []
+                t0 = 0.0
+                made = 0
+                for aid in action.get("asset_ids") or []:
+                    a = assets.get(aid)
+                    if a is None or not Path(a.managed_path).is_file():
+                        continue
+                    probe = json.loads(a.probe_json) if a.probe_json else {}
+                    total = float(probe.get("duration") or 0.0)
+                    if total <= 0.05:
+                        continue
+                    dur = round(min(clip_dur, total - 0.05), 3)
+                    if dur <= 0.05:
+                        continue
+                    lg = new_id("lg")
+                    vt.clips.append(MediaClip(id=new_id("clp"), timeline_start_s=round(t0, 3), duration_s=dur,
+                                              asset_id=aid, name=Path(a.managed_path).name, link_group=lg))
+                    if a.has_audio and cam is not None:
+                        cam.clips.append(AudioClip(id=new_id("clp"), timeline_start_s=round(t0, 3), duration_s=dur,
+                                                   asset_id=aid, link_group=lg))
+                    t0 += dur
+                    made += 1
+                if made == 0:
+                    return {"ok": False, "error": "no usable source assets for montage", "summary": "Montage unchanged: no usable clips"}
+                plan_service.validate_references(tracks, plan_service.asset_info(db, project), plan_service.music_info(project))
+                saved = plan_service.save_doc(db, project, aspect, tracks, source="ai", actor="ai",
+                                              label="AI: create montage", ops_json=json.dumps(["Create montage"]))
+                return {"ok": True, "summary": f"Created montage of {made} clip(s) as revision {saved['revision']}",
+                        "result": {"applied": True, "aspect": aspect, "revision": saved["revision"],
+                                   "duration_s": timeline_duration(tracks), "clip_count": sum(len(t.clips) for t in tracks.tracks),
+                                   "track_count": len(tracks.tracks)}}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": str(exc), "summary": f"Montage failed: {exc}"}
 
         if atype in ("undo_timeline", "redo_timeline"):
             from ..editor import service as plan_service

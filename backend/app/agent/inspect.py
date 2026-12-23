@@ -73,6 +73,8 @@ def _vision_review(
     dup_pairs: list[dict],
 ) -> dict:
     defn, row, key = provider
+    if row is not None and getattr(row, "supports_vision", None) == 0:
+        return {"used": False, "reason": f"provider {row.provider_id} is marked as text-only (no vision)"}
     chosen: list[bytes] = []
     chosen_times: list[float] = []
     for t, p in pairs:

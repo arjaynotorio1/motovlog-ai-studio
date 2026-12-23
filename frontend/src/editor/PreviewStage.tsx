@@ -21,11 +21,19 @@ import {
 
 const BROWSER_SAFE_PIX_FMTS = new Set(['yuv420p', 'yuvj420p', 'nv12'])
 
-function needsBrowserProxy(asset: MediaAsset | undefined): boolean {
+function needsBrowserProxy(asset: MediaAsset | undefined, previewQuality = 'proxy-auto'): boolean {
   const probe = asset?.probe
   if (!probe) return false
+  if (previewQuality === 'proxy-always') return Boolean(probe.vcodec)
   const vcodec = String(probe.vcodec || '').trim().toLowerCase()
   if (!vcodec) return false
+  if (previewQuality === 'original') {
+    if (vcodec === 'h264' || vcodec === 'avc1') {
+      const pix = String(probe.pix_fmt || '').trim().toLowerCase()
+      return Boolean(pix) && !BROWSER_SAFE_PIX_FMTS.has(pix)
+    }
+    return vcodec !== 'vp8' && vcodec !== 'vp9' && vcodec !== 'av1'
+  }
   if (vcodec === 'h264' || vcodec === 'avc1') {
     const pix = String(probe.pix_fmt || '').trim().toLowerCase()
     return Boolean(pix) && !BROWSER_SAFE_PIX_FMTS.has(pix)
@@ -43,7 +51,8 @@ function fadeFactor(start: number, dur: number, t: number, fadeIn = 0, fadeOut =
 function useStageSize(aspect: Aspect) {
   const areaRef = useRef<HTMLDivElement | null>(null)
   const [size, setSize] = useState({ w: 480, h: 270 })
-  const ar = aspect === '9:16' ? 9 / 16 : 16 / 9
+  const [aw, ah] = String(aspect || '9:16').split(':').map(Number)
+  const ar = aw > 0 && ah > 0 ? aw / ah : 9 / 16
   useEffect(() => {
     const el = areaRef.current
     if (!el) return
@@ -131,6 +140,7 @@ function LayerVideo({
 
   const filters: string[] = []
   let vignette = false
+  let cropScale = 1
   if (clip) {
     for (const fx of clip.effects) {
       const val = effectValue(fx)
@@ -140,16 +150,32 @@ function LayerVideo({
       else if (fx.type === 'grayscale') filters.push('grayscale(1)')
       else if (fx.type === 'blur') filters.push(`blur(${Math.max(0, val * scale)}px)`)
       else if (fx.type === 'vignette') vignette = true
+      else if (fx.type === 'temperature') filters.push(`sepia(${Math.max(0, Math.min(1, Math.abs(val) * 0.35))}) hue-rotate(${val > 0 ? -8 : 8}deg)`)
+      else if (fx.type === 'sharpen') filters.push(`contrast(${1 + Math.max(0, val) * 0.06})`)
+      else if (fx.type === 'crop') cropScale = 1 / Math.max(0.1, 1 - 2 * Math.max(0, Math.min(0.45, val)))
     }
   }
-  const alpha = clip ? clip.opacity * opacity : 0
+  let transitionAlpha = 1
+  if (clip) {
+    const rel = time - clip.timeline_start_s
+    const remain = clip.timeline_start_s + clip.duration_s - time
+    const tIn = clip.transition_in
+    const tOut = clip.transition_out
+    if (tIn && tIn.duration_s > 0.01 && rel < tIn.duration_s) {
+      transitionAlpha *= Math.max(0, Math.min(1, rel / tIn.duration_s))
+    }
+    if (tOut && tOut.duration_s > 0.01 && remain < tOut.duration_s) {
+      transitionAlpha *= Math.max(0, Math.min(1, remain / tOut.duration_s))
+    }
+  }
+  const alpha = clip ? clip.opacity * opacity * transitionAlpha : 0
 
   return (
     <div
       className="nle-layer-video"
       style={{
         opacity: clip ? alpha : 0,
-        transform: `translate(${framing.offset_x * 50}%, ${framing.offset_y * 50}%) scale(${framing.zoom})`,
+        transform: `translate(${framing.offset_x * 50}%, ${framing.offset_y * 50}%) scale(${framing.zoom * cropScale})`,
       }}
     >
       <video
@@ -350,6 +376,7 @@ export default function PreviewStage({
   onSeek,
   onTogglePlay,
   onFramingCommit,
+  previewQuality = 'proxy-auto',
 }: {
   projectId: string
   assets: MediaAsset[]
@@ -361,6 +388,7 @@ export default function PreviewStage({
   onSeek: (t: number) => void
   onTogglePlay: () => void
   onFramingCommit: (patch: Partial<Framing>) => void
+  previewQuality?: string
 }) {
   const duration = Math.max(timelineDuration(doc), 0.1)
   const { areaRef, size } = useStageSize(doc.aspect)
@@ -376,6 +404,7 @@ export default function PreviewStage({
   const [framingOpen, setFramingOpen] = useState(false)
   const [muted, setMuted] = useState(false)
   const [showGuides, setShowGuides] = useState(false)
+  const [viewMode, setViewMode] = useState<'fit' | '100'>('fit')
   const effectiveVol = muted ? 0 : masterVol
   const fps = doc.fps || 30
   const stepFrame = (dir: -1 | 1) => onSeek(Math.max(0, Math.min(duration, time + dir / fps)))
@@ -400,7 +429,8 @@ export default function PreviewStage({
       }, 'image/png')
     } catch { /* video not ready */ }
   }
-  const scale = size.w / doc.width
+  const displaySize = viewMode === '100' ? { w: doc.width, h: doc.height } : size
+  const scale = displaySize.w / doc.width
 
   useEffect(() => {
     try {
@@ -431,12 +461,12 @@ export default function PreviewStage({
       for (const c of trk.clips) {
         if (c.kind === 'media') {
           const aid = (c as MediaClip).asset_id
-          if (needsBrowserProxy(assetsById.get(aid))) ids.add(aid)
+          if (needsBrowserProxy(assetsById.get(aid), previewQuality)) ids.add(aid)
         }
       }
     }
     return [...ids]
-  }, [doc.tracks, assetsById])
+  }, [doc.tracks, assetsById, previewQuality])
 
   const proxyKey = proxyAssetIds.join(',')
 
@@ -474,7 +504,27 @@ export default function PreviewStage({
   const pendingProxyId = proxyAssetIds.find((aid) => proxyStatus[aid]?.state !== 'ready') ?? null
   const pendingProxy = pendingProxyId ? proxyStatus[pendingProxyId] : null
   const proxyFailed = pendingProxy?.state === 'failed'
+  const proxyCancelled = pendingProxy?.state === 'cancelled'
   const previewBlocked = pendingProxyId !== null
+  const [proxyActionBusy, setProxyActionBusy] = useState(false)
+  const cancelPreviewProxy = async () => {
+    if (!pendingProxyId || proxyActionBusy) return
+    setProxyActionBusy(true)
+    try {
+      const res = await api.cancelProxy(projectId, pendingProxyId)
+      if (res.status) setProxyStatus((prev) => ({ ...prev, [pendingProxyId]: res.status as ProxyStatus }))
+    } catch { /* polling will reconcile */ }
+    finally { setProxyActionBusy(false) }
+  }
+  const retryPreviewProxy = async () => {
+    if (!pendingProxyId || proxyActionBusy) return
+    setProxyActionBusy(true)
+    try {
+      const st = await api.retryProxy(projectId, pendingProxyId)
+      setProxyStatus((prev) => ({ ...prev, [pendingProxyId]: st }))
+    } catch { /* polling will reconcile */ }
+    finally { setProxyActionBusy(false) }
+  }
 
   let missingActive: MediaAsset | null = null
   for (const trk of displayVideoTracks(tracks)) {
@@ -536,14 +586,14 @@ export default function PreviewStage({
 
   return (
     <div className="nle-preview">
-      <div className="nle-stage-area" ref={areaRef}>
+      <div className={`nle-stage-area${viewMode === '100' ? ' zoom-100' : ''}`} ref={areaRef}>
         <div
           className="nle-stage"
           ref={stageRef}
-          style={{ width: size.w, height: size.h, background: doc.background.value }}
+          style={{ width: displaySize.w, height: displaySize.h, background: doc.background.value }}
           data-aspect={doc.aspect}
         >
-          {size.w > 0 &&
+          {displaySize.w > 0 &&
             displayVideoTracks(tracks).map((trk) => {
               if (trk.hidden) return null
               const c = activeClip(trk, time)
@@ -551,7 +601,7 @@ export default function PreviewStage({
               let src: string | undefined
               const asset = clip ? assetsById.get(clip.asset_id) : undefined
               if (clip) {
-                if (needsBrowserProxy(asset)) {
+                if (needsBrowserProxy(asset, previewQuality)) {
                   src = proxyStatus[clip.asset_id]?.state === 'ready'
                     ? api.mediaProxyUrl(projectId, clip.asset_id)
                     : undefined
@@ -620,7 +670,7 @@ export default function PreviewStage({
               <div className="nle-guide-h" />
             </div>
           )}
-          {size.w === 0 && null}
+          {displaySize.w === 0 && null}
         </div>
         {missingActive ? (
           <div className="nle-prep-overlay" role="status" aria-live="polite">
@@ -637,19 +687,30 @@ export default function PreviewStage({
               <span className="nle-spinner" aria-hidden="true" />
             )}
             <strong>
-              {proxyFailed ? 'Could not prepare video preview' : 'Preparing video preview…'}
+              {proxyFailed || proxyCancelled ? 'Could not prepare video preview' : 'Preparing video preview...'}
             </strong>
             <span className="nle-prep-sub">
-              {proxyFailed
-                ? (pendingProxy?.error || 'The preview conversion failed — check the backend log.')
-                : `Optimizing source clip once · ${Math.max(0, Math.min(100, pendingProxy?.progress ?? 0))}%`}
+              {proxyFailed || proxyCancelled
+                ? (pendingProxy?.error || 'The preview conversion was cancelled or failed.')
+                : `Optimizing source clip once - ${Math.max(0, Math.min(100, pendingProxy?.progress ?? 0))}%`}
             </span>
-            {!proxyFailed && (
+            {!proxyFailed && !proxyCancelled && (
               <div className="nle-prep-bar" aria-hidden="true">
                 <i style={{ width: `${Math.max(2, Math.min(100, pendingProxy?.progress ?? 0))}%` }} />
               </div>
             )}
-            {!proxyFailed && (
+            <div className="row" style={{ gap: 6, marginTop: 6 }}>
+              {!proxyFailed && !proxyCancelled ? (
+                <button type="button" className="secondary btn-xs" disabled={proxyActionBusy} onClick={() => void cancelPreviewProxy()}>
+                  Cancel preparation
+                </button>
+              ) : (
+                <button type="button" className="secondary btn-xs" disabled={proxyActionBusy} onClick={() => void retryPreviewProxy()}>
+                  Retry preview
+                </button>
+              )}
+            </div>
+            {!proxyFailed && !proxyCancelled && (
               <span className="nle-prep-hint">Playback unlocks automatically when this finishes.</span>
             )}
           </div>
@@ -756,6 +817,7 @@ export default function PreviewStage({
             <select className="nle-speed-select" aria-label="Playback speed" value={playbackRate} onChange={(e) => onPlaybackRateChange?.(Number(e.target.value))} title="Playback speed">
               {[0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => <option key={r} value={r}>{r}x</option>)}
             </select>
+            <button type="button" className={`nle-icon-btn ${viewMode === '100' ? 'active' : ''}`} onClick={() => setViewMode((v) => (v === 'fit' ? '100' : 'fit'))} title={viewMode === '100' ? 'Fit preview to panel' : 'View at 100% size'} aria-label="Toggle 100% preview view">{viewMode === '100' ? '100%' : 'Fit'}</button>
             <button type="button" className={`nle-icon-btn ${showGuides ? 'active' : ''}`} onClick={() => setShowGuides((v) => !v)} title="Safe margins and center guides" aria-label="Toggle safe-area guides">#</button>
             <button type="button" className="nle-icon-btn" onClick={snapshot} title="Snapshot current frame" aria-label="Snapshot current frame">S</button>
             <button type="button" className={`nle-icon-btn ${muted ? 'active' : ''}`} onClick={() => setMuted((v) => !v)} title={muted ? 'Unmute preview' : 'Mute preview'} aria-label={muted ? 'Unmute preview' : 'Mute preview'}>{muted ? 'M' : 'V'}</button>

@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import type { MediaAsset } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog'
-import { fmtBytes, fmtDate, loadProjectBundles } from '../lib/aggregate'
-import type { ProjectBundle } from '../lib/aggregate'
+import { fmtBytes, fmtDate } from '../lib/aggregate'
 
 type MediaTab = 'all' | 'video' | 'audio' | 'image'
 
@@ -15,19 +14,39 @@ const TABS: { id: MediaTab; label: string }[] = [
   { id: 'image', label: 'Image' },
 ]
 
+const PAGE_SIZE = 24
+
 interface ClipRow {
   asset: MediaAsset
-  project: ProjectBundle['project']
+  project: { id: string; name: string; platform?: string }
 }
 
+interface Facets {
+  codecs: string[]
+  resolutions: string[]
+  projects: { id: string; name: string }[]
+  missing: number
+  linked: number
+  copy: number
+}
+
+const EMPTY_FACETS: Facets = { codecs: [], resolutions: [], projects: [], missing: 0, linked: 0, copy: 0 }
+
 export default function FootageLibraryPage() {
-  const [bundles, setBundles] = useState<ProjectBundle[] | null>(null)
+  const [items, setItems] = useState<ClipRow[]>([])
+  const [total, setTotal] = useState(0)
+  const [facets, setFacets] = useState<Facets>(EMPTY_FACETS)
+  const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [tab, setTab] = useState<MediaTab>('all')
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [projectFilter, setProjectFilter] = useState('all')
   const [codecFilter, setCodecFilter] = useState('all')
+  const [resolutionFilter, setResolutionFilter] = useState('all')
+  const [sourceFilter, setSourceFilter] = useState('all')
   const [missingOnly, setMissingOnly] = useState(false)
   const [minDur, setMinDur] = useState('')
   const [maxDur, setMaxDur] = useState('')
@@ -41,60 +60,105 @@ export default function FootageLibraryPage() {
   const [relinkError, setRelinkError] = useState('')
   const [relinkBusy, setRelinkBusy] = useState(false)
   const [addToProject, setAddToProject] = useState('')
+  const [scanTick, setScanTick] = useState(0)
+  const reqRef = useRef(0)
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedSearch(search.trim()), 220)
+    return () => window.clearTimeout(t)
+  }, [search])
+
+  const query = useMemo(() => ({
+    project_id: projectFilter !== 'all' ? projectFilter : undefined,
+    q: debouncedSearch || undefined,
+    codec: codecFilter !== 'all' ? codecFilter : undefined,
+    resolution: resolutionFilter !== 'all' ? resolutionFilter : undefined,
+    source: sourceFilter !== 'all' ? sourceFilter : undefined,
+    missing_only: missingOnly || undefined,
+    min_duration: minDur.trim() !== '' && Number.isFinite(Number(minDur)) ? Number(minDur) : undefined,
+    max_duration: maxDur.trim() !== '' && Number.isFinite(Number(maxDur)) ? Number(maxDur) : undefined,
+    limit: PAGE_SIZE,
+  }), [projectFilter, debouncedSearch, codecFilter, resolutionFilter, sourceFilter, missingOnly, minDur, maxDur])
+
+  const load = useCallback(async (append = false) => {
+    const reqId = ++reqRef.current
+    if (append) setLoadingMore(true)
+    else setLoading(true)
     try {
-      setBundles(await loadProjectBundles())
+      const offset = append ? items.length : 0
+      const res = await api.mediaLibrary({ ...query, offset })
+      if (reqId !== reqRef.current) return
+      setTotal(res.total)
+      setFacets(res.facets)
+      setItems((prev) => (append ? [...prev, ...res.items] : res.items))
       setError('')
     } catch (e: any) {
-      setError(e.message)
+      if (reqId === reqRef.current) setError(e.message || 'Could not load media')
+    } finally {
+      if (reqId === reqRef.current) {
+        setLoading(false)
+        setLoadingMore(false)
+      }
     }
+  }, [items.length, query])
+
+  const refresh = useCallback(async () => {
+    try {
+      await api.scanMediaAvailability()
+    } catch {
+      /* keep current state */
+    }
+    reqRef.current += 1
+    try {
+      const res = await api.mediaLibrary({ ...query, offset: 0 })
+      setTotal(res.total)
+      setFacets(res.facets)
+      setItems(res.items)
+      setError('')
+    } catch (e: any) {
+      setError(e.message || 'Could not load media')
+    }
+  }, [query])
+
+  useEffect(() => {
+    setItems([])
+    const t = window.setTimeout(() => { void load(false) }, 30)
+    return () => window.clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query])
+
+  useEffect(() => {
+    const t = window.setInterval(() => setScanTick((v) => v + 1), 20000)
+    return () => window.clearInterval(t)
   }, [])
 
   useEffect(() => {
-    load()
-  }, [load])
+    if (scanTick === 0) return
+    void refresh()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanTick])
 
-  const allClips: ClipRow[] = useMemo(
-    () => (bundles ?? []).flatMap((b) => b.media.map((asset) => ({ asset, project: b.project }))),
-    [bundles],
-  )
-
-  const counts: Record<MediaTab, number> = useMemo(() => ({
-    all: allClips.length,
-    video: allClips.length,
+  const counts: Record<MediaTab, number> = {
+    all: total,
+    video: total,
     audio: 0,
     image: 0,
-  }), [allClips])
+  }
 
-  const codecs = useMemo(() => {
-    const set = new Set<string>()
-    for (const { asset } of allClips) {
-      const c = String(asset.probe?.vcodec || '').toLowerCase()
-      if (c) set.add(c)
-    }
-    return Array.from(set).sort()
-  }, [allClips])
+  const filteredBytes = items.reduce((sum, c) => sum + (c.asset.size_bytes || 0), 0)
+  const hasActiveFilters = projectFilter !== 'all' || codecFilter !== 'all' || resolutionFilter !== 'all' ||
+    sourceFilter !== 'all' || missingOnly || minDur.trim() !== '' || maxDur.trim() !== '' || search.trim() !== ''
 
-  const clips = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    const min = minDur.trim() === '' ? null : Number(minDur)
-    const max = maxDur.trim() === '' ? null : Number(maxDur)
-    return allClips.filter(({ asset, project }) => {
-      if (tab === 'audio' || tab === 'image') return false
-      if (projectFilter !== 'all' && project.id !== projectFilter) return false
-      if (codecFilter !== 'all' && String(asset.probe?.vcodec || '').toLowerCase() !== codecFilter) return false
-      if (missingOnly && !asset.missing) return false
-      const dur = Number(asset.probe?.duration ?? 0)
-      if (min != null && Number.isFinite(min) && dur < min) return false
-      if (max != null && Number.isFinite(max) && dur > max) return false
-      if (!q) return true
-      const hay = [asset.filename, asset.managed_path, project.name, String(asset.probe?.vcodec || '')].join(' ').toLowerCase()
-      return hay.includes(q)
-    })
-  }, [allClips, tab, search, projectFilter, codecFilter, missingOnly, minDur, maxDur])
-
-  const filteredBytes = clips.reduce((sum, c) => sum + (c.asset.size_bytes || 0), 0)
+  const clearFilters = () => {
+    setProjectFilter('all')
+    setCodecFilter('all')
+    setResolutionFilter('all')
+    setSourceFilter('all')
+    setMissingOnly(false)
+    setMinDur('')
+    setMaxDur('')
+    setSearch('')
+  }
 
   const startRelink = (row: ClipRow) => {
     setRelinkAsset(row)
@@ -123,10 +187,10 @@ export default function FootageLibraryPage() {
     setRelinkError('')
     try {
       await api.relinkMedia(relinkAsset.project.id, relinkAsset.asset.id, relinkPath.trim())
+      setNotice(`Relinked '${relinkAsset.asset.filename}' - timeline references kept.`)
       setRelinkAsset(null)
       setRelinkCheck(null)
-      setNotice(`Relinked '${relinkAsset.asset.filename}' — timeline references kept.`)
-      await load()
+      await refresh()
     } catch (e: any) {
       setRelinkError(e.message || 'Relink failed')
     } finally {
@@ -142,8 +206,10 @@ export default function FootageLibraryPage() {
       const kept = pendingRemove.asset.storage_mode === 'linked'
       await api.deleteMedia(pendingRemove.project.id, pendingRemove.asset.id)
       setPendingRemove(null)
-      setNotice(kept ? `Removed reference to '${pendingRemove.asset.filename}'. The original file was not touched.` : `Deleted uploaded copy '${pendingRemove.asset.filename}'.`)
-      await load()
+      setNotice(kept
+        ? `Removed reference to '${pendingRemove.asset.filename}'. The original file was not touched.`
+        : `Deleted uploaded copy '${pendingRemove.asset.filename}'.`)
+      await refresh()
     } catch (e: any) {
       setRemoveError(e.message || 'Remove failed')
     } finally {
@@ -156,7 +222,8 @@ export default function FootageLibraryPage() {
     try {
       await api.importMedia(addToProject, row.asset.managed_path)
       setNotice(`Linked '${row.asset.filename}' into the selected project (no copy).`)
-      await load()
+      setAddToProject('')
+      await refresh()
     } catch (e: any) {
       setError(e.message)
     }
@@ -167,8 +234,11 @@ export default function FootageLibraryPage() {
       <div className="page-head">
         <div>
           <h1>Media Library</h1>
-          <p className="page-sub muted">All linked and uploaded footage across projects.</p>
+          <p className="page-sub muted">All linked and uploaded footage across projects - paginated on demand.</p>
         </div>
+        <button className="secondary" onClick={() => { setScanTick((v) => v + 1); setNotice('Re-checked media availability.') }}>
+          Refresh availability
+        </button>
       </div>
 
       {error && <p className="error">{error}</p>}
@@ -192,7 +262,7 @@ export default function FootageLibraryPage() {
         <input
           className="search-input"
           type="search"
-          placeholder="Search filename, project, codec…"
+          placeholder="Search filename, project, path, codec or resolution..."
           aria-label="Search media"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
@@ -202,15 +272,24 @@ export default function FootageLibraryPage() {
       <div className="filter-bar media-filters">
         <select aria-label="Filter by project" value={projectFilter} onChange={(e) => setProjectFilter(e.target.value)}>
           <option value="all">All projects</option>
-          {(bundles ?? []).map((b) => <option key={b.project.id} value={b.project.id}>{b.project.name}</option>)}
+          {facets.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
         <select aria-label="Filter by codec" value={codecFilter} onChange={(e) => setCodecFilter(e.target.value)}>
           <option value="all">All codecs</option>
-          {codecs.map((c) => <option key={c} value={c}>{c}</option>)}
+          {facets.codecs.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+        <select aria-label="Filter by resolution" value={resolutionFilter} onChange={(e) => setResolutionFilter(e.target.value)}>
+          <option value="all">All resolutions</option>
+          {facets.resolutions.map((r) => <option key={r} value={r}>{r}</option>)}
+        </select>
+        <select aria-label="Filter by source mode" value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)}>
+          <option value="all">Linked + uploaded</option>
+          <option value="linked">Linked originals ({facets.linked})</option>
+          <option value="copy">Uploaded copies ({facets.copy})</option>
         </select>
         <label className="check media-check">
           <input type="checkbox" checked={missingOnly} onChange={(e) => setMissingOnly(e.target.checked)} />
-          Missing / offline only
+          Missing / offline only ({facets.missing})
         </label>
         <label className="media-dur-filter">Min duration (s)
           <input type="number" min={0} value={minDur} onChange={(e) => setMinDur(e.target.value)} placeholder="0" />
@@ -218,31 +297,39 @@ export default function FootageLibraryPage() {
         <label className="media-dur-filter">Max duration (s)
           <input type="number" min={0} value={maxDur} onChange={(e) => setMaxDur(e.target.value)} placeholder="any" />
         </label>
+        {hasActiveFilters && (
+          <button type="button" className="secondary btn-xs" onClick={clearFilters}>Clear filters</button>
+        )}
       </div>
 
-      {!bundles ? (
-        <div className="empty-state"><p className="muted">Loading media…</p></div>
-      ) : tab === 'audio' || tab === 'image' ? (
+      {tab === 'audio' || tab === 'image' ? (
         <div className="empty-state">
           <p>No {tab} assets in the media library.</p>
           <p className="muted">
             {tab === 'audio'
-              ? 'Music tracks are stored per project in AUDIO/music and are not media records.'
+              ? 'Music tracks are stored per project in AUDIO/music (or linked in place via Link Music File) and are not media records.'
               : 'Only video footage is recorded as a media asset in this build.'}
           </p>
         </div>
-      ) : clips.length === 0 ? (
+      ) : loading && items.length === 0 ? (
+        <div className="empty-state"><p className="muted">Loading media...</p></div>
+      ) : items.length === 0 ? (
         <div className="empty-state">
-          <p>{allClips.length === 0 ? 'No footage yet.' : 'No media matches your filters.'}</p>
-          <p className="muted">{allClips.length === 0 ? 'Link or upload clips from a project editor.' : 'Clear one or more filters to see more clips.'}</p>
+          <p>{hasActiveFilters ? 'No media matches your filters.' : 'No footage yet.'}</p>
+          <p className="muted">
+            {hasActiveFilters ? 'Clear one or more filters to see more clips.' : 'Link or upload clips from a project editor.'}
+          </p>
+          {hasActiveFilters && <button type="button" className="secondary" onClick={clearFilters}>Clear filters</button>}
         </div>
       ) : (
         <>
           <p className="muted small" style={{ marginTop: 0 }}>
-            {clips.length} clip{clips.length === 1 ? '' : 's'} · {fmtBytes(filteredBytes)} across {new Set(clips.map((c) => c.project.id)).size} project(s)
+            Showing {items.length} of {total} clip{total === 1 ? '' : 's'} - {fmtBytes(filteredBytes)} loaded across{' '}
+            {new Set(items.map((c) => c.project.id)).size} project(s)
+            {loading && ' - refreshing...'}
           </p>
-          <div className="clip-grid footage-grid">
-            {clips.map(({ asset, project }) => {
+          <div className="clip-grid footage-grid" aria-busy={loading}>
+            {items.map(({ asset, project }) => {
               const probe = asset.probe || {}
               return (
                 <div key={asset.id} className={`clip-tile library-tile${asset.missing ? ' missing' : ''}`}>
@@ -256,15 +343,15 @@ export default function FootageLibraryPage() {
                         loading="lazy"
                       />
                     )}
-                    <span className="clip-dur">{probe.duration ? `${Number(probe.duration).toFixed(1)}s` : '—'}</span>
+                    <span className="clip-dur">{probe.duration ? `${Number(probe.duration).toFixed(1)}s` : '-'}</span>
                     <span className={`nle-src-badge ${asset.linked ? 'linked' : 'copy'}`}>{asset.linked ? 'LINKED' : 'UPLOAD'}</span>
                   </div>
                   <div className="library-name" title={asset.managed_path}>{asset.filename}</div>
                   <div className="clip-meta">
-                    {probe.width ? `${probe.width}×${probe.height}` : 'no probe'} · {probe.vcodec ? String(probe.vcodec).toUpperCase() : '?'} · {probe.fps ? `${Number(probe.fps).toFixed(0)}fps` : '—'} · {asset.has_audio ? 'audio' : 'no audio'}
+                    {probe.width ? `${probe.width}x${probe.height}` : 'no probe'} - {probe.vcodec ? String(probe.vcodec).toUpperCase() : '?'} - {probe.fps ? `${Number(probe.fps).toFixed(0)}fps` : '-'} - {asset.has_audio ? 'audio' : 'no audio'}
                   </div>
                   <div className="clip-meta">
-                    {fmtBytes(asset.size_bytes)} · <Link to={`/projects/${project.id}`} className="inline-link">{project.name}</Link> · {fmtDate(asset.created_at)}
+                    {fmtBytes(asset.size_bytes)} - <Link to={`/projects/${project.id}`} className="inline-link">{project.name}</Link> - {fmtDate(asset.created_at)}
                   </div>
                   {asset.missing && <div className="library-missing-path">{asset.managed_path}</div>}
                   <div className="library-actions">
@@ -280,6 +367,13 @@ export default function FootageLibraryPage() {
               )
             })}
           </div>
+          {items.length < total && (
+            <div className="row" style={{ justifyContent: 'center', marginTop: 14, gap: 8 }}>
+              <button type="button" className="btn-primary" disabled={loadingMore} onClick={() => void load(true)}>
+                {loadingMore ? 'Loading more...' : `Load more (${total - items.length} remaining)`}
+              </button>
+            </div>
+          )}
         </>
       )}
 
@@ -294,21 +388,21 @@ export default function FootageLibraryPage() {
                 <dt>Status</dt><dd>{details.asset.missing ? 'Missing / offline' : 'Available'}</dd>
                 <dt>Absolute path</dt><dd className="mono">{details.asset.managed_path}</dd>
                 <dt>Size</dt><dd>{fmtBytes(details.asset.size_bytes)}</dd>
-                <dt>Duration</dt><dd>{details.asset.probe?.duration ? `${Number(details.asset.probe.duration).toFixed(2)} s` : '—'}</dd>
-                <dt>Resolution</dt><dd>{details.asset.probe?.width ? `${details.asset.probe.width} × ${details.asset.probe.height}` : '—'}</dd>
-                <dt>Codec / pixel format</dt><dd>{String(details.asset.probe?.vcodec || '—')} · {String(details.asset.probe?.pix_fmt || '—')}</dd>
-                <dt>Frame rate</dt><dd>{details.asset.probe?.fps ? `${Number(details.asset.probe.fps).toFixed(2)} fps` : '—'}</dd>
-                <dt>Audio</dt><dd>{details.asset.has_audio ? `${String(details.asset.probe?.acodec || 'audio')} · ${String(details.asset.probe?.channels || '?')} ch · ${String(details.asset.probe?.sample_rate || '?')} Hz` : 'No audio track'}</dd>
-                <dt>Fingerprint</dt><dd className="mono">{details.asset.fingerprint || '—'}</dd>
+                <dt>Duration</dt><dd>{details.asset.probe?.duration ? `${Number(details.asset.probe.duration).toFixed(2)} s` : '-'}</dd>
+                <dt>Resolution</dt><dd>{details.asset.probe?.width ? `${details.asset.probe.width} x ${details.asset.probe.height}` : '-'}</dd>
+                <dt>Codec / pixel format</dt><dd>{String(details.asset.probe?.vcodec || '-')} - {String(details.asset.probe?.pix_fmt || '-')}</dd>
+                <dt>Frame rate</dt><dd>{details.asset.probe?.fps ? `${Number(details.asset.probe.fps).toFixed(2)} fps` : '-'}</dd>
+                <dt>Audio</dt><dd>{details.asset.has_audio ? `${String(details.asset.probe?.acodec || 'audio')} - ${String(details.asset.probe?.channels || '?')} ch - ${String(details.asset.probe?.sample_rate || '?')} Hz` : 'No audio track'}</dd>
+                <dt>Fingerprint</dt><dd className="mono">{details.asset.fingerprint || '-'}</dd>
                 <dt>Cache</dt><dd>Thumbnails / waveform / proxy live in the app cache, keyed by source path + file stamp + settings</dd>
                 <dt>Added</dt><dd>{fmtDate(details.asset.created_at)}</dd>
               </dl>
-              {!details.asset.missing && details.project.id !== addToProject && (bundles?.length ?? 0) > 1 && (
+              {!details.asset.missing && details.project.id !== addToProject && facets.projects.length > 1 && (
                 <div className="row" style={{ gap: 6, marginTop: 10 }}>
                   <select aria-label="Add to project" value={addToProject} onChange={(e) => setAddToProject(e.target.value)}>
-                    <option value="">Add to another project…</option>
-                    {(bundles ?? []).filter((b) => b.project.id !== details.project.id).map((b) => (
-                      <option key={b.project.id} value={b.project.id}>{b.project.name}</option>
+                    <option value="">Add to another project...</option>
+                    {facets.projects.filter((b) => b.id !== details.project.id).map((b) => (
+                      <option key={b.id} value={b.id}>{b.name}</option>
                     ))}
                   </select>
                   <button type="button" className="secondary btn-xs" disabled={!addToProject} onClick={() => void addToTargetProject(details)}>Link here</button>
@@ -344,9 +438,9 @@ export default function FootageLibraryPage() {
                   <table>
                     <thead><tr><th></th><th>Registered</th><th>New file</th></tr></thead>
                     <tbody>
-                      <tr><td>Duration</td><td>{String(relinkCheck.old.duration ?? '—')}s</td><td>{String(relinkCheck.new.duration ?? '—')}s</td></tr>
-                      <tr><td>Resolution</td><td>{relinkCheck.old.width}×{relinkCheck.old.height}</td><td>{relinkCheck.new.width}×{relinkCheck.new.height}</td></tr>
-                      <tr><td>Codec</td><td>{relinkCheck.old.vcodec || '—'}</td><td>{relinkCheck.new.vcodec || '—'}</td></tr>
+                      <tr><td>Duration</td><td>{String(relinkCheck.old.duration ?? '-')}s</td><td>{String(relinkCheck.new.duration ?? '-')}s</td></tr>
+                      <tr><td>Resolution</td><td>{relinkCheck.old.width}x{relinkCheck.old.height}</td><td>{relinkCheck.new.width}x{relinkCheck.new.height}</td></tr>
+                      <tr><td>Codec</td><td>{relinkCheck.old.vcodec || '-'}</td><td>{relinkCheck.new.vcodec || '-'}</td></tr>
                       <tr><td>Size</td><td>{fmtBytes(relinkCheck.old.size_bytes)}</td><td>{fmtBytes(relinkCheck.new.size_bytes)}</td></tr>
                     </tbody>
                   </table>
@@ -355,7 +449,7 @@ export default function FootageLibraryPage() {
             </div>
             <div className="row modal-actions">
               <button type="button" className="secondary" disabled={relinkBusy || !relinkPath.trim()} onClick={() => void checkRelink()}>Check replacement</button>
-              <button type="button" className="btn-primary" disabled={relinkBusy || !relinkCheck?.matches} onClick={() => void confirmRelink()}>{relinkBusy ? 'Working…' : 'Relink'}</button>
+              <button type="button" className="btn-primary" disabled={relinkBusy || !relinkCheck?.matches} onClick={() => void confirmRelink()}>{relinkBusy ? 'Working...' : 'Relink'}</button>
               <button type="button" className="secondary" disabled={relinkBusy} onClick={() => setRelinkAsset(null)}>Cancel</button>
             </div>
           </div>
