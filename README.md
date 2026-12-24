@@ -1,117 +1,132 @@
-# Motovlog AI Studio
+# AI-VID Production Suite
 
-Local-first web console around the [Motovlog Production Suite](C:/Users/pcuser/Documents/Skills/motovlog-production-suite). Create projects, import footage, run the suite's `run_fast.py` pipeline (probe → grade/LUT → cut → mix → `FINAL/`), review and approve outputs, run measured QC, chat with an AI assistant that proposes validated actions, and publish approved reels through n8n — including scheduling.
+Local-first, single-machine video production console for motorcycle footage. It combines a multi-track timeline editor, a deterministic FFmpeg renderer, review/QC, an AI Director chat, and optional n8n publishing.
 
-- Plan: `IMPLEMENTATION_PLAN.md` · Recon: `RECON_REPORT.md` · Architecture: `ARCHITECTURE.md`
-- API: `API_CONTRACTS.md` · DB: `DATABASE_SCHEMA.md` · Decisions: `DECISIONS.md` · Tasks: `TASKS.md`
+- Architecture: `ARCHITECTURE.md`
+- API: `API_CONTRACTS.md`
+- Database: `DATABASE_SCHEMA.md`
+- Decisions: `DECISIONS.md`
+- Tasks/status: `TASKS.md`
+- Changelog: `CHANGELOG.md`
+- Editor details: `EDITOR_ARCHITECTURE.md`
 
-## Quick start (recommended) — the whole platform
+## What it does
+
+- Create projects under a configurable local root (default `E:\Reels`).
+- **Link original media in place** (no copy) or optionally upload a project copy into `INPUT/`.
+- Edit a persisted multitrack timeline (`PlanDoc` revisions per aspect version): video/overlay tracks, titles, camera audio, music, effects, transitions, speed, framing, grouping, snap, ripple delete, copy/paste, undo/redo.
+- Preview with cached thumbnails/waveforms/proxies, proxy cancellation, framing/100% view, snapshot, and sync playback.
+- Use the **AI Director** tool-using agent to inspect logs/health/QC/timeline/renders, edit timelines, queue renders, run QC, generate captions, and propose confirm-first actions (approve/reject, dry-run publishing, media/project deletes).
+- Render deterministically with FFmpeg using saved timeline revisions and optional render settings (1080p/4K/custom, FPS, codec, CRF, audio bitrate, filename).
+- Run measured QC, enforce QC readiness before approval, review/approve/reject a specific artifact, export an approved unchanged render to a chosen folder, and optionally submit a publish request through n8n.
+- Track publishing per platform and derive honest job states (`submitted`, `published`, `partially_published`, `failed`, `scheduled`, `cancelled`, `dry_run`).
+
+## Quick start
 
 ```powershell
-double-click  start-platform.cmd      (or: powershell -File scripts\start-platform.ps1)
+# whole platform: studio + n8n, health-gated, browser opens when ready
+start-platform.cmd
+# or
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\start-platform.ps1
 ```
 
-One command, in order: venv/deps/migrations check → **studio** started detached (http://127.0.0.1:8000, UI + API) → **n8n** started detached (http://127.0.0.1:5678) → both health-gated → browser opens the studio. Re-running it is safe: running services are detected and reused, nothing is duplicated.
+Safe stop (only platform-owned processes; refuses active renders unless confirmed):
 
 ```powershell
-double-click  stop-platform.cmd       (or: powershell -File scripts\stop-platform.ps1)
+stop-platform.cmd
+# or
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stop-platform.ps1
 ```
 
-Stops only processes the platform demonstrably owns (pidfile + signature + ancestry — never by port alone), studio before n8n. If a render is running it **asks first** (30 s timeout defaults to No; `-Force` skips the question). Scheduled publishes stay stored and resume on next start.
+- Studio: `http://127.0.0.1:8000` (serves built frontend + API)
+- n8n: `http://127.0.0.1:5678`
+- Publishing is **disabled by default**. To enable for a session: `start-platform.ps1 -EnablePublishing` (after configuring n8n and testing dry-run).
+- Studio/dependency checks, Alembic migration, frontend build if missing, hidden detached startup, health checks, service-log pruning (keeps newest 20 uvicorn/n8n logs; per-job audit logs preserved) are handled by the launchers.
+- Studio-only start/stop: `scripts\start-studio.ps1` / `scripts\stop-studio.ps1` (the stop script verifies ownership and active-job state; it never kills an unrelated Python process by port).
 
-**Publishing is disabled by default.** To enable it for a session (after your n8n workflow exists and a dry-run succeeded): `start-platform.ps1 -EnablePublishing` — the webhook URL is passed via a non-secret marker file and the secret is read by the backend from the Windows Credential Store; it is never printed or written to disk.
-
-Studio-only start (no n8n): `start-studio.cmd` as before. Lifecycle self-test: `scripts\test-platform.ps1` (stops and restarts everything; ~6 min).
-
-## Development mode (hot reload)
-
-Backend (terminal 1):
+### Development mode (hot reload)
 
 ```powershell
+# terminal 1
 cd backend
-python -m venv .venv                      # first time only
-.venv\Scripts\python -m pip install -r requirements.txt   # first time only
-.venv\Scripts\python -m alembic -c alembic.ini upgrade head   # first time only
+.venv\Scripts\python -m alembic -c alembic.ini upgrade head
 .venv\Scripts\python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
 
-Frontend (terminal 2):
-
-```powershell
+# terminal 2
 cd frontend
-npm install          # first time only
-npm run dev
+npm run dev   # http://localhost:5173; Vite proxies /api to :8000
 ```
 
-Open http://localhost:5173 (proxies /api to :8000). API docs: http://127.0.0.1:8000/docs
+API docs: `http://127.0.0.1:8000/docs`.
 
-## Use
+## Workflow
 
-1. **Projects** → create (name, platform, target duration) — runs the suite's `project_init.py` under `E:\Reels` by default.
-2. Open the project → **Footage** → paste a local clip path → Import (copied into `INPUT/`; original untouched; raw `.insv` rejected).
-3. **Production job** → duration/pace/music → *Run fast reel*, or just ask the **Assistant** in plain words and click "Run this" on its proposal.
-4. **Artifacts & review** → watch stages, read live logs, preview the render, run a measured **QC check**, then **Approve/Reject** with notes.
-5. **Publish (via n8n)** → dry run to test the contract, then publish now or schedule (Asia/Manila). Requires an approved artifact and a configured webhook.
+1. **Home / Projects** -> New Project (name, platform, target duration, aspect `9:16`/`16:9`/`1:1`/custom `W:H`, FPS, optional project-data destination, optional starter media linked in place).
+2. Open the project editor. Add more linked originals with **Link Local File** / **Add by Path**, or upload an optional copy. Linked originals are never modified, moved, renamed, or deleted.
+3. Build the timeline manually (drag assets/music to lanes, trim/move/split/duplicate/delete/ripple, effects/transitions/titles/speed/grouping) or ask the AI Director. Every edit is a saved revision; Undo/Redo works on revisions.
+4. **Render** the active/core aspect version from the editor toolbar. Rendered output lands in `EDIT/timeline/vNNN/cut.mp4` and `FINAL/<output filename>`; artifact registration uses the exact timeline revision and settings.
+5. Review & Export: run QC if needed (failing/blocker QC blocks approval), approve or request changes, export the approved unchanged file to a destination folder. Local export is separate from external publishing.
+6. Optional publishing: dry-run first, then publish/schedule via the opt-in n8n workflow if configured. Overall publish status only becomes `published` after every platform callback reports success; partial failures remain visible.
 
-## AI providers
+## Media behavior
 
-Settings → pick Z.ai GLM / OpenAI / Anthropic → paste a **Standard API key** (pay-as-you-go) → Save → "Test stored key". Keys live only in the Windows Credential Manager; the app never displays, logs, or transmits them to the browser. **GLM Coding Plan keys (the OpenCode/Claude Code kind) are not valid** — Z.ai restricts them to coding tools.
+- **Linked media (preferred):** absolute path registered in the DB; media is probed/streamed/thumbnailed/rendered directly from the original location.
+- **Uploaded copy (optional):** stored under the project's `INPUT/`; deleting the reference deletes only that project-owned copy.
+- Missing/offline linked files stay visible with their registered path and can be relinked; inserting a replacement revalidates duration/resolution, preserves asset IDs and timeline references, and warms derivatives.
+- Source fingerprints (size + mtime) are checked before edits/renders; changed/missing sources are rejected with instructions to relink/revalidate.
+- Music can be uploaded to project `AUDIO/music/` or linked in place by absolute path (`MusicAsset`). No mandatory Music/SFX directory structure is required.
+- Cache (thumbnail/waveform/proxy/analysis) lives under the app data/cache root and is keyed by source path + size/mtime + processing settings. Scoped cache clear only removes regenerable app cache files; source media is never touched.
+- Fast Reel remains the legacy path for project-local uploaded `INPUT/` copies; linked-only projects use timeline Render.
 
-## n8n publishing
+## AI Director and providers
 
-Set environment variables before starting:
+- Configure providers in **Settings -> AI Providers**. API keys are stored only in the Windows Credential Manager via keyring (service `MotovlogAIStudio`) and are never returned to the frontend or written to config/logs. Responses expose only `api_key_set` and provider/model metadata.
+- Each provider supports configurable base URL, model, enabled state, timeout, max retries, and a per-provider vision-capable override. Z.ai / OpenAI / Anthropic protocol adapters are built in; use an endpoint/key pair your provider actually supports.
+- The Director runs a bounded tool loop against project data (jobs/logs, artifacts, QC, renders, analysis, timeline, health, captions). Read tools inspect; auto actions perform validated edits/jobs; confirm-first actions are stored as proposals and execute through `POST /api/chat/messages/{id}/execute`.
+- Confirm-first execution has a durable attempt journal (`chat_executions`, `chat_execution_actions`): per-action states, retry that skips already-applied actions, safe compensating rollback where possible, and explicit rollback failure reporting. Never assumes rollback succeeded.
+- Footage analysis (thumbnails/contact sheet, scene detection, optional vision) runs as a cancellable background `analysis` job, not inside chat/HTTP request threads. Cached results are reused.
 
-| Variable | Purpose |
-|---|---|
-| `STUDIO_N8N_WEBHOOK_URL` | production webhook URL that receives publish payloads |
-| `STUDIO_N8N_WEBHOOK_SECRET` | shared secret, sent as `X-Studio-Secret` both ways |
-| `STUDIO_PROJECTS_ROOT` | default `E:/Reels` |
-| `STUDIO_SUITE_ROOT` | default to the suite in `Documents/Skills` |
+## Publishing (n8n, optional)
 
-The payload carries the local file path (`media_delivery: local_path`), so n8n must run on this machine or see the same drive. The workflow should POST results back to `/api/publish/callback` with the `idempotency_key`, platform, `published`/`failed`, and the platform's external id. Use the UI's **dry run** mode to develop the workflow without calling n8n.
+- Publishing requires an approved artifact whose size snapshot still matches the file; dry-run never calls n8n.
+- The n8n integration is configured per `external_docs/SETUP_NOTES.md`; real YouTube posting still requires user OAuth/account setup in n8n and an explicit first-post authorization. The STUB workflow does not post externally.
+- The publish payload carries a local file path (`media_delivery: local_path`), so n8n must run on the same machine or share the drive.
+- Callbacks go to `POST /api/publish/callback` with `idempotency_key`, `platform`, `state` (`published`/`failed`) and optional `external_id`/`detail`, protected by `X-Studio-Secret`. Callbacks are idempotent and cannot downgrade a platform already reported `published`.
 
-## Operations
+## Local security model
 
-- **Update:** `git pull`, then re-run `start-platform.cmd` — migrations and the frontend build are applied automatically (`-Rebuild` to force).
-- **Backup:** copy `backend\data\` (SQLite + job logs + studio.pid). Projects/media live under the projects root (`E:\Reels`); n8n workflows/credentials live in `~\.n8n`; provider/publishing secrets live in Windows Credential Manager.
-- **Recovery:** all state is durable. Restart the platform and queued render jobs re-enqueue, interrupted ones are marked failed explicitly, scheduled publishes fire when due. SQLite runs in WAL mode; `PRAGMA integrity_check` is exercised by the lifecycle tests.
-- **Logs:** per-service logs under `backend\data\logs\` (`uvicorn-*.log`, `n8n-*.log`, per-job logs) — never deleted by start/stop.
-- **Browser independence:** renders run in the backend worker, not the browser — close the tab any time.
+- Backend binds to `127.0.0.1`. API requests must have a loopback `Host` header; cross-origin browser requests are rejected unless from the same local origin or an explicitly configured local dev origin (`STUDIO_CORS_ORIGINS`, default Vite localhost/127.0.0.1:5173). Browser `Sec-Fetch-Site: cross-site` requests are rejected. Non-browser local/tool callbacks without `Origin` remain supported.
+- Filesystem operations use normalized resolved-path containment; linked originals are protected; project folder deletion is opt-in and limited to the configured projects root; export destinations require explicit absolute paths.
+- Process management verifies ownership (pidfile/signature/repo ancestry) before stopping studio/n8n; foreign processes on target ports are reported, never killed. Active jobs block/confirm shutdown.
+- The downloaded Google OAuth client JSON was moved out of the repository to `%USERPROFILE%\.motovlog-production-suite\oauth\`; never commit `client_secret_*.json` (also ignored globally). Rotate the credential if it may have been exposed.
 
 ## Tests
 
 ```powershell
+# backend (uses disposable temp data under backend\data\test-run; cleaned at session end)
 cd backend
 .venv\Scripts\python -m pytest tests -q
+
+# frontend
+cd ..\frontend
+npm run build
+npm test
 ```
 
-108 backend tests: units, API flows, a fake provider server and a fake n8n webhook server, plus end-to-end render, timeline-editor, AI Director, publish, render-settings/golden-frame, QC-gate, migration up/down, library/music and clip-grouping flows - no real network needed. Frontend: `cd frontend; npm run build; npm test` (11 Vitest jsdom tests including axe-core accessibility audit and design token/contrast QA).
+- Backend: **126 tests** covering unit/API flows, media linked/copy/relink/missing/cache, editor timeline/ops/render/grouping, AI Director execution journal/rollback/retry, analysis jobs/cancellation, chat pagination, local-origin security, filesystem boundaries, publishing callbacks/terminal states, migrations upgrade/downgrade, deterministic golden-frame render, and fake provider/n8n servers (no real network).
+- Frontend: **19 Vitest tests** across 5 files (UI interaction, API errors/jobLog handling, design tokens/contrast, axe-core accessibility audit, clip grouping).
+- Platform lifecycle: `scripts\test-platform.ps1` (35 assertions: cold/repeated start, publishing flag/secret handling, port conflict safety, active-render stop protection, stop/repeat stop, restart recovery/data preservation, SQLite integrity, credential presence).
+- Test-run housekeeping: `backend\scripts\clean_test_run.py` (dry-run manifest by default; `--delete` after review; path-restricted to `...\data\test-run\<8-hex>`), wrapped by `scripts\clean-test-run.ps1`. Existing old test-run sessions are **not** auto-deleted; review the manifest before deleting. Set `STUDIO_KEEP_TEST_RUN=1` to preserve a future failing test session.
 
-## Safety
+## Operational notes
 
-- Bound to `127.0.0.1`. Suite tools run via argument arrays (no shell), with timeouts and process-tree cancellation.
-- `INPUT/` and `REFERENCES/` are read-only; the suite's `guard_write()` enforces it in code.
-- Publishing requires an explicit approval of the exact artifact version; duplicates are prevented by database-level idempotency keys.
-- The AI Director edits the project timeline autonomously (each change is one undoable revision with a summary in chat); final export and publishing still require explicit human approval of the exact artifact.
+- Logs: `backend\data\logs\` (service logs pruned to newest 20; per-job audit logs retained). Job logs are accessible via API/UI.
+- Database: `backend\data\app.db` (SQLite, WAL, foreign keys on). Always back up `backend\data\` before schema changes; migrations run on start.
+- Publishing marker: `backend\data\publish_config.json` stores only webhook URL (never secret); normal start removes it.
+- Restart recovery: queued jobs re-enqueue, interrupted running jobs/stages are marked failed with explicit errors, scheduled publishes resume via scan. Job worker pool size follows `performance.max_parallel_jobs` (restart required); proxy concurrency follows `max_proxy_jobs`.
+- Known limits: raw Insta360 `.insv` 360 reframing is intentionally external (Insta360 Studio -> flat MP4); no confirmed Instagram automated publishing (manual upload; D24); n8n real YouTube OAuth is a user-side setup step; browser E2E automation is covered by API/component/jsdom/a11y suites plus lifecycle testing rather than a full Playwright suite.
 
-## Editor (multitrack timeline + AI Director)
+## Camera footage
 
-Open a project workspace (`/projects/:id`) to edit its timeline:
-
-- Left tabs: Media (drag clips to the timeline, inspect footage analysis), Audio (upload music, drag to the Music track), Titles, Transitions, Effects.
-- Preview: synchronized multi-track player (proxies with stream fallback, camera/music audio, DOM titles, framing popover for per-version crop; transport with Space play/pause, progress seek, master volume, fullscreen).
-- Timeline: drag to move/reorder, drag edges to trim, split at playhead, duplicate, delete, snap guides, collision resolution, linked camera audio, cross-track drag to overlay, track hide/mute/volume/duck, add/remove tracks, zoom/fit.
-- Versions: 16:9 and 9:16 are independent edit versions (framing is stored per version).
-- Revisions: every completed action is one saved revision; Undo/Redo walks revisions (Ctrl+Z / Ctrl+Shift+Z). The header shows Saving... / Saved just now.
-- AI Director chat: a bounded tool-using agent - it reads job logs, app logs, QC reports, artifacts, health and render inspections (sampled frames + duplicate checks + vision), and can edit the timeline, render, re-run QC, control jobs, generate captions, or propose confirm-first actions (approve/reject, dry-run publish, delete media/project). Timeline edits are undoable revisions; publishing is dry-run only in this build.
-- Render: renders the open aspect version (`timeline` job) to `EDIT/timeline/vNNN/cut.mp4` and `FINAL/<platform>/timeline.mp4`; review and approve it on Review & Export before publishing.
-
-Design, API and benchmark details: `EDITOR_ARCHITECTURE.md`.
-
-Music files are referenced by filename inside the project's `AUDIO/music/` folder; the browser and the LLM never supply filesystem paths.
-
-## Camera footage (Insta360 X2 and Ace Pro)
-
-- **Insta360 X2 (360)**: `.insv` files are raw dual-fisheye and are rejected by import (`415 raw_insv`). Open them in Insta360 Studio, reframe/export a flat H.264 MP4 (keep the original files), then import that MP4 (or upload it in the editor). Do not rename `.insv` to `.mp4`.
-- **Insta360 Ace Pro**: import the MP4 directly. Letterboxed exports (e.g. 2560x1440 inside 3384x1440) are detected by the probe; use the preview Framing popover (Fill crops, zoom/offsets adjust) per aspect version so the 9:16 reel and the 16:9 cut are framed independently.
-- Project originals are never modified: imported files are copied into the project's `INPUT/` folder.
+- **Insta360 X2 raw `.insv`**: rejected with explicit guidance to reframe/export a flat H.264 MP4 in Insta360 Studio first; paired `.insv` metadata may be detected for guidance only. Raw 360 reframing/SDK integration is intentionally out of scope.
+- **Insta360 Ace Pro / standard MP4/MOV**: link/import directly; probe reports resolution/FPS/codec/rotation/audio streams; use per-aspect Framing (fill/fit/zoom/offset) in the editor.

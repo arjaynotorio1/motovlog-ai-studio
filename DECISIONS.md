@@ -132,3 +132,27 @@ Projects and media clips can be deleted from the app. Project deletion removes D
 - Safety split: timeline edits, renders, fast reels, QC, job control, analysis refresh, captions and read tools run automatically; approvals, publishing, publish retries/cancels and any deletion are confirm-first ("Run this" button, existing execute endpoint) and use the same service functions as the UI (approval gate, active-job guards, projects-root checks, INPUT-only unlink). Publishing is disabled by policy in this build: the publish tool forces mode=dry_run even if the model asks for now/schedule, and dry runs never call n8n.
 - inspect_render is read-only and cached per artifact stamp: sampled frame thumbnails + scene cuts + perceptual dHash duplicate pairs are deterministic; the vision-model review is best-effort and reported as `vision.used=false` with a reason when the provider does not return a valid JSON description (never fabricated).
 - Model-output reliability is enforced at two layers: request `response_format=json_object` where supported (auto-fallback on 400), and tolerant server-side JSON extraction/recovery plus a single format-repair retry; prose answers after a tool step are accepted as the final reply.
+
+## D29 - Confirm-first AI actions use a durable attempt journal with safe compensating rollback (2026-12-24)
+**Status:** accepted
+A failed multi-action confirm-first execution must not leave the UI/API claiming nothing ran or allow retries to duplicate completed actions. Each `execute` call creates `chat_executions` + per-action `chat_execution_actions` rows; statuses are per-attempt and retries skip already-applied actions. Prevalidation covers the whole unresolved batch before execution. Compensation is explicit and conservative: only known-safe DB reversals (approval removal, dry-run publish job removal) are attempted; irreversible actions are reported as `not_possible` and remain applied. The message status becomes `partial`/`failed`, never stays `proposed`.
+
+## D30 - Expensive footage analysis runs only in background `analysis` jobs (2026-12-24)
+**Status:** accepted
+Thumbnails/contact sheet, scene detection and optional vision calls are executed by the existing runner as an `analysis` job with progress/cancel/retry and cache reuse. HTTP analysis endpoints enqueue/return pending state instead of blocking; the chat request thread only reads fresh cache or reports active job state. This avoids blocking chat/editor requests and keeps the single-runtime job architecture.
+
+## D31 - Local API browser access is constrained by Host + trusted local Origin, not CORS alone (2026-12-24)
+**Status:** accepted
+Because loopback binding does not prevent malicious web pages from targeting localhost, `/api/*` middleware rejects non-loopback Host headers, untrusted origins, cross-site `Sec-Fetch-Site`, and cross-origin referers on mutating requests. Same-origin app requests and explicitly configured local Vite dev origins are allowed; non-browser local tool/n8n callbacks without Origin remain valid. CORS remains for dev convenience only.
+
+## D32 - Publish job status is derived from platform outcomes; callback state is monotonic for published (2026-12-24)
+**Status:** accepted
+Acceptance by n8n is `submitted`, not `published`. The overall job status derives to `published`/`partially_published`/`failed` as platform callbacks resolve, while explicit `scheduled`/`cancelled`/`dry_run` states remain distinct. Duplicate callbacks are idempotent; a platform already `published` cannot be downgraded by a late/out-of-order `failed` callback. UI separates local export from external publishing.
+
+## D33 - Disposable test sessions auto-clean; historical test-run data is removed only by reviewed scoped command (2026-12-24)
+**Status:** accepted
+Pytest creates one temp session root per run (shared via env to avoid duplicate imports) and removes it on session finish after disposing DB engines unless `STUDIO_KEEP_TEST_RUN=1`. Existing legacy `backend/data/test-run` accumulation is not auto-deleted; a dry-run manifest plus explicit `-Delete` command restricted to 8-hex directories under a `test-run` root protects unrelated data.
+
+## D34 - Legacy unused schema fields retained; new schema changes require tested Alembic migrations (2026-12-24)
+**Status:** accepted
+`jobs.worker_pid` and `stage_runs.input_refs` are legacy/unused and retained for compatibility (no justified removal migration). New durable execution tables shipped via migration `e5f6a7b8c9d0`; migration tests exercise upgrade/downgrade on disposable DBs and production copies are tested non-destructively.

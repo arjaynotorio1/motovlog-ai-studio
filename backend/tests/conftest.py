@@ -5,11 +5,18 @@ from pathlib import Path
 
 import pytest
 
-_TMP_ROOT = Path(__file__).resolve().parent.parent / "data" / "test-run" / uuid.uuid4().hex[:8]
-_TMP_ROOT.mkdir(parents=True, exist_ok=True)
+_EXISTING_RUN = os.environ.get("STUDIO_PYTEST_RUN_ROOT", "").strip()
+if _EXISTING_RUN:
+    _TMP_ROOT = Path(_EXISTING_RUN)
+    _TMP_ROOT.mkdir(parents=True, exist_ok=True)
+else:
+    _TMP_ROOT = Path(__file__).resolve().parent.parent / "data" / "test-run" / uuid.uuid4().hex[:8]
+    _TMP_ROOT.mkdir(parents=True, exist_ok=True)
+    os.environ["STUDIO_PYTEST_RUN_ROOT"] = str(_TMP_ROOT)
 
 os.environ["STUDIO_DATA_DIR"] = str(_TMP_ROOT / "data")
 os.environ["STUDIO_PROJECTS_ROOT"] = str(_TMP_ROOT / "projects")
+os.environ.setdefault("STUDIO_ALLOW_TEST_HOST", "1")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -219,3 +226,23 @@ def poll_job(client: TestClient, job_id: str, timeout_s: float = 420.0) -> dict:
             return body
         time.sleep(1.0)
     raise TimeoutError(f"job {job_id} did not finish in {timeout_s}s")
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Remove disposable test-run session dirs unless diagnostics were requested."""
+    import os as _os
+    import shutil as _shutil
+    if _os.getenv("STUDIO_KEEP_TEST_RUN", "") == "1":
+        return
+    base = (Path(__file__).resolve().parent.parent / "data" / "test-run").resolve()
+    try:
+        target = _TMP_ROOT.resolve()
+        target.relative_to(base)
+    except (OSError, ValueError):
+        return
+    try:
+        from app.db import engine as _engine
+        _engine.dispose()
+    except Exception:
+        pass
+    _shutil.rmtree(target, ignore_errors=True)

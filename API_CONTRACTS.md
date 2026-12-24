@@ -277,3 +277,41 @@ Webhook submission payload (app → n8n): `{ idempotency_key, publish_job_id, pr
 - Edit operations: `{"op":"group_clips","clip_ids":[id,id,...]}` (2+ valid clips) assigns a new `group_id`; `{"op":"ungroup_clips","clip_ids":[...]}` or `{"op":"ungroup_clips","group_id":"grp_..."}` clears `group_id` for the full group. Both accepted by AI `edit_timeline` allowlist.
 - UI: Ctrl/Cmd/Shift-click multi-select, Group / Ungroup toolbar buttons, context menu entries, Ctrl+G / Ctrl+Shift+G, grouped outline + `G` badge.
 - Accessibility: ConfirmDialog traps Tab focus, closes on Escape, restores focus; errors use `role="alert"`, notices `role="status" aria-live="polite"`; automated axe-core coverage added for shell, Projects/modal, Media Library, Settings tabs and Timeline.
+
+## Remediation additions (2026-12-24)
+
+### Local request security
+- All `/api/*` requests validate `Host`: loopback hosts only (`localhost`, `127.0.0.1`, `[::1]`; `testserver` only with `STUDIO_ALLOW_TEST_HOST=1`). Invalid -> `400 {"error":{"code":"bad_host",...}}`.
+- Browser `Origin` must be same-origin with a valid local Host or an explicitly configured `STUDIO_CORS_ORIGINS` local origin; otherwise `403 bad_origin`. `Sec-Fetch-Site: cross-site` -> `403 cross_site_blocked`; cross-origin Referer on mutating methods -> `403 bad_referer`. Non-browser local/tool callbacks without Origin remain allowed. CORS remains enabled for configured local dev origins only.
+- Responses include `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
+
+### Jobs
+- Active-job race: job creation catches the partial unique index `IntegrityError`, rolls back, and returns `409 job_active` (never a raw 500). First edit-plan head/revision creation is also race-safe.
+- New job type `analysis`: options `{"asset_id": optional string, "force": bool = false}`; stages `prepare`, `analysis`, `validate`; analyzes one/all project assets, reuses fresh cached analysis, cancellable/retryable through normal job endpoints, outputs `{"analyses":[{asset_id,path,filename,scenes,vision_used}]}` in `Job.outputs`. `refresh_analysis` AI action queues this job.
+
+### Footage analysis (async)
+- `GET /api/projects/{id}/media/{asset_id}/analysis`: if fresh cached analysis exists returns full analysis with `status:"ready"`, `analysis_pending:false`, `job_id:null`; otherwise queues an `analysis` job and returns pending shape `{asset_id,filename,status,job_id,analysis_pending:true,reason,keyframes:[],scenes:[],vision:{used:false,reason}}`. If another job is active, returns pending with `job_id:null` and an explanatory `reason` (does not block editing).
+- `POST /api/projects/{id}/media/{asset_id}/analysis`: queues force-refresh analysis job, returns the same pending shape.
+- `GET`/`POST` never run ffprobe/FFmpeg/vision synchronously inside the HTTP request. UI polls job status (progress/cancel/retry), and chat context reports cached analysis or active analysis job state without blocking.
+
+### Chat pagination
+- `GET /api/projects/{id}/chat?limit=60&before=<cursor>` -> `{messages:[...chronological...], has_more, older_cursor, next_cursor, limit}`. Default newest page (limit 1..200, default 60) instead of oldest 200; pass `older_cursor` as `before` to load older messages. Invalid cursor -> `400 bad_cursor`.
+- Existing message fields preserved; adds `execution` summary when present.
+
+### AI Director confirm-first execution journal
+- Models/tables `chat_executions` (attempt, status, rollback_status, error, timestamps) and `chat_execution_actions` (action_index, action_type, action_json, status pending/running/succeeded/failed/skipped/rolled_back, result_json, error).
+- `POST /api/chat/messages/{id}/execute` accepts messages in `proposed`, `partial` or `failed` (retry/recovery); `executing` -> `409 execution_in_progress`; `executed`/`dismissed` -> `409 already_handled`. All unresolved proposed actions are prevalidated first; invalid batch -> `409 invalid_actions` with no actions run (journal marked failed/skipped).
+- Response `202`: `{message_id, status: "executed"|"partial"|"failed", jobs, results:[{type,ok,summary?,error?,result?,action_index?}], project_deleted, execution:{id,attempt,status,rollback_status,error,actions[]}, failure_index?, rollback_status?}`.
+- On failure, batch stops; later actions in that attempt are journaled `skipped` and remain pending for retry. Completed actions are rolled back in reverse where safe (currently approval removal and dry-run publish job removal); irreversible actions report `not_possible`/`failed` transparently and remain applied. Retry skips already-applied actions and reruns failed/rolled-back/pending ones. Message status reflects partial/failed; UI shows completed/failed/pending/rolled_back states, rollback outcome and Retry/Dismiss controls.
+- `POST /api/chat/messages/{id}/dismiss` now also accepts `partial`/`failed` messages to abandon recovery.
+
+### Publishing terminal states
+- `PublishJob.status` derived from per-platform results: all requested `published` -> `published`; at least one `published` + one `failed` -> `partially_published`; all `failed` -> `failed`; accepted/pending or mixed unknown -> `submitted`; explicit `scheduled`/`cancelled`/`dry_run` preserved. Webhook acceptance is never reported as published.
+- `POST /api/publish/callback`: validates secret/platform/state; duplicate callbacks idempotent; `published` platform state cannot be downgraded by late/out-of-order `failed` callback (`ignored:true`); a failed result may be upgraded to published if a later callback confirms it. Response adds `status` (derived overall) and `ignored`.
+- `POST /api/publish-jobs/{id}/cancel` also marks pending/submitted platform results `cancelled`.
+
+### Frontend API reliability
+- `api.ts` normalizes errors to `ApiError {status, code, message, kind: http|network|timeout|aborted|parse}`; parses standard error envelope and safe fallbacks for non-JSON/404/403/5xx; `api.jobLog` checks `response.ok` and throws instead of returning error JSON as log text; empty 200 log returns `{text:"",size:0}`. Upload/network failures normalized. Shared request helper preserves success/204/JSON behavior.
+
+### Test-run cleanup
+- `backend/scripts/clean_test_run.py` / `scripts/clean-test-run.ps1`: dry-run manifest by default; `--delete` / `-Delete` removes only 8-hex session folders directly under `backend/data/test-run`; `--keep-latest` / `-KeepLatest`; refuses any root not named `test-run`; never touches projects, originals, DB, logs, or export folders. Pytest session teardown auto-removes its own session dir unless `STUDIO_KEEP_TEST_RUN=1`.

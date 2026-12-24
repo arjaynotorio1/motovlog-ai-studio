@@ -1,29 +1,73 @@
+export type ApiErrorKind = 'http' | 'network' | 'timeout' | 'aborted' | 'parse'
+
 export class ApiError extends Error {
   code: string
   status: number
-  constructor(status: number, code: string, message: string) {
+  kind: ApiErrorKind
+  constructor(status: number, code: string, message: string, kind: ApiErrorKind = 'http') {
     super(message)
+    this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.kind = kind
+  }
+}
+
+export function normalizeApiError(e: unknown): ApiError {
+  if (e instanceof ApiError) return e
+  const err = e as { name?: string; message?: string } | null
+  if (err?.name === 'AbortError') return new ApiError(0, 'aborted', 'Request was cancelled.', 'aborted')
+  if (err?.name === 'TimeoutError') return new ApiError(0, 'timeout', 'The local server took too long to respond. Check that the studio is running.', 'timeout')
+  return new ApiError(0, 'network_error', err?.message || 'Could not reach the local studio. Check that it is running.', 'network')
+}
+
+function parseErrorBody(text: string, status: number): { code: string; message: string } {
+  try {
+    const body = JSON.parse(text)
+    const err = body?.error
+    if (err && typeof err === 'object' && typeof err.message === 'string') {
+      return { code: typeof err.code === 'string' ? err.code : 'unknown', message: err.message }
+    }
+    if (typeof body?.detail === 'string') return { code: `http_${status}`, message: body.detail }
+  } catch {
+    /* fall through */
+  }
+  if (status === 404) return { code: 'not_found', message: 'The requested item was not found.' }
+  if (status === 403) return { code: 'forbidden', message: 'This action is not allowed.' }
+  if (status >= 500) return { code: 'server_error', message: 'The local studio encountered an error. Check the backend log.' }
+  return { code: 'unknown', message: `Request failed (HTTP ${status}).` }
+}
+
+async function fetchOrThrow(path: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(path, init)
+  } catch (e) {
+    throw normalizeApiError(e)
   }
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const isForm = init?.body instanceof FormData
-  const res = await fetch(path, {
+  const res = await fetchOrThrow(path, {
     headers: init?.body && !isForm ? { 'Content-Type': 'application/json' } : undefined,
     ...init,
   })
   if (res.status === 204) return undefined as T
-  let body: any = null
-  try {
-    body = await res.json()
-  } catch {
-    body = null
+  const text = await res.text()
+  let body: unknown = null
+  if (text) {
+    try {
+      body = JSON.parse(text)
+    } catch {
+      body = null
+    }
   }
   if (!res.ok) {
-    const err = body?.error ?? { code: 'unknown', message: `HTTP ${res.status}` }
-    throw new ApiError(res.status, err.code, err.message)
+    const err = parseErrorBody(text, res.status)
+    throw new ApiError(res.status, err.code, err.message, 'http')
+  }
+  if (text && body === null) {
+    throw new ApiError(res.status, 'invalid_response', 'The server returned an unexpected response.', 'parse')
   }
   return body as T
 }
@@ -48,6 +92,37 @@ export interface Project {
     qc_status?: string | null
     error?: string
   }
+}
+
+export interface AppSettings {
+  general?: {
+    theme?: string
+    accent?: string
+    autosave?: boolean
+    startup_behavior?: string
+    default_projects_root?: string
+    confirm_destructive?: boolean
+  }
+  editor?: {
+    default_aspect?: string
+    default_fps?: number
+    preview_quality?: string
+    snapping?: boolean
+    timeline_zoom?: number
+    track_height?: string
+    title_size_px?: number
+    title_color?: string
+  }
+  storage?: { proxy_policy?: string; cache_dir?: string }
+  performance?: {
+    encoder?: string
+    proxy_height?: number
+    max_parallel_jobs?: number
+    max_proxy_jobs?: number
+  }
+  camera?: { insv_policy?: string; audio_stream?: string; relink_mode?: string }
+  advanced?: { debug_mode?: boolean; feature_flags?: Record<string, boolean> }
+  [section: string]: unknown
 }
 
 export interface ProxyStatus {
@@ -157,10 +232,36 @@ export interface ProviderTestResult {
   error: { code: string; message: string } | null
 }
 
+export interface ChatExecutionAction {
+  action_index: number
+  action_type: string
+  status: 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'rolled_back' | string
+  error?: string | null
+  result?: Record<string, unknown> | null
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+export interface ChatExecution {
+  id: string
+  attempt: number
+  status: string
+  rollback_status?: string | null
+  error?: string | null
+  started_at?: string | null
+  finished_at?: string | null
+  actions: ChatExecutionAction[]
+}
+
 export interface ChatAction {
   type: string
   applied?: boolean
   failed?: boolean
+  rolled_back?: boolean
+  rollback_status?: string | null
+  rollback_detail?: string | null
+  execution_status?: string | null
+  error?: string | null
   executed?: boolean
   revision?: number
   aspect?: string
@@ -184,9 +285,10 @@ export interface ChatMessage {
   content: string
   actions: ChatAction[]
   question: string | null
-  status: 'proposed' | 'executed' | 'dismissed' | 'none' | string
+  status: 'proposed' | 'executing' | 'partial' | 'failed' | 'executed' | 'dismissed' | 'none' | string
   warnings: string[]
   tool_trail?: ToolTrailEntry[]
+  execution?: ChatExecution | null
   created_at: string
 }
 
@@ -194,8 +296,11 @@ export interface ChatExecuteResult {
   message_id: string
   status: string
   jobs: { job_id: string; job_type: string }[]
-  results: { type: string; ok: boolean; summary?: string; result?: Record<string, unknown> }[]
+  results: { type: string; ok: boolean; summary?: string; error?: string; result?: Record<string, unknown>; action_index?: number }[]
   project_deleted?: boolean
+  execution?: ChatExecution
+  failure_index?: number
+  rollback_status?: string | null
 }
 
 export interface MusicFile {
@@ -216,7 +321,11 @@ export interface WaveformData {
 export interface AssetAnalysis {
   asset_id: string
   filename: string
-  duration_s: number
+  status?: 'ready' | 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'pending' | string
+  analysis_pending?: boolean
+  job_id?: string | null
+  reason?: string
+  duration_s?: number
   keyframes: { t: number; url: string }[]
   has_contact_sheet: boolean
   contact_sheet_url?: string
@@ -229,7 +338,7 @@ export interface AssetAnalysis {
     scenes?: { start_s: number; end_s: number; description: string }[]
     reason?: string
   }
-  generated_at: string
+  generated_at?: string | null
 }
 
 export interface PublishResult {
@@ -239,6 +348,10 @@ export interface PublishResult {
   detail: string | null
   updated_at: string
 }
+
+export type PublishStatus =
+  | 'scheduled' | 'submitting' | 'submitted' | 'published'
+  | 'partially_published' | 'failed' | 'cancelled' | 'dry_run' | string
 
 export interface PublishJob {
   id: string
@@ -349,17 +462,17 @@ export const api = {
   uploadMusic: async (projectId: string, file: File): Promise<{ filename: string; managed_path: string; size_bytes: number }> => {
     const form = new FormData()
     form.append('file', file)
-    const res = await fetch(`/api/projects/${projectId}/media/music`, { method: 'POST', body: form })
-    let body: any = null
-    try {
-      body = await res.json()
-    } catch {
-      body = null
+    const res = await fetchOrThrow(`/api/projects/${projectId}/media/music`, { method: 'POST', body: form })
+    const text = await res.text()
+    let body: { filename: string; managed_path: string; size_bytes: number } | null = null
+    if (text) {
+      try { body = JSON.parse(text) } catch { body = null }
     }
     if (!res.ok) {
-      const err = body?.error ?? { code: 'unknown', message: `HTTP ${res.status}` }
-      throw new ApiError(res.status, err.code, err.message)
+      const err = parseErrorBody(text, res.status)
+      throw new ApiError(res.status, err.code, err.message, 'http')
     }
+    if (!body) throw new ApiError(res.status, 'invalid_response', 'The server returned an unexpected response.', 'parse')
     return body
   },
   uploadFootage: (projectId: string, file: File) => {
@@ -376,9 +489,13 @@ export const api = {
     request<{ jobs: Job[] }>(`/api/projects/${projectId}/jobs`),
   getJob: (id: string) => request<Job>(`/api/jobs/${id}`),
   jobLog: async (id: string, offset: number): Promise<{ text: string; size: number }> => {
-    const res = await fetch(`/api/jobs/${id}/log?offset=${offset}&max_bytes=200000`)
+    const res = await fetchOrThrow(`/api/jobs/${id}/log?offset=${offset}&max_bytes=200000`)
     const text = await res.text()
-    return { text, size: Number(res.headers.get('X-Log-Size') ?? 0) }
+    if (!res.ok) {
+      const err = parseErrorBody(text, res.status)
+      throw new ApiError(res.status, err.code, err.message, 'http')
+    }
+    return { text, size: Number(res.headers.get('X-Log-Size') ?? 0) || 0 }
   },
   cancelJob: (id: string) =>
     request<{ job_id: string }>(`/api/jobs/${id}/cancel`, { method: 'POST' }),
@@ -424,8 +541,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(providerId ? { message, provider_id: providerId } : { message }),
     }),
-  chatHistory: (projectId: string) =>
-    request<{ messages: ChatMessage[] }>(`/api/projects/${projectId}/chat`),
+  chatHistory: (projectId: string, opts?: { limit?: number; before?: string | null }) => {
+    const sp = new URLSearchParams()
+    if (opts?.limit) sp.set('limit', String(opts.limit))
+    if (opts?.before) sp.set('before', opts.before)
+    const qs = sp.toString()
+    return request<{
+      messages: ChatMessage[]
+      has_more: boolean
+      older_cursor: string | null
+      next_cursor: string | null
+      limit: number
+    }>(`/api/projects/${projectId}/chat${qs ? `?${qs}` : ''}`)
+  },
   executeChatActions: (messageId: string) =>
     request<ChatExecuteResult>(`/api/chat/messages/${messageId}/execute`, { method: 'POST' }),
   dismissChatActions: (messageId: string) =>
@@ -440,9 +568,9 @@ export const api = {
     request<PublishJob>(`/api/publish-jobs/${id}/retry`, { method: 'POST' }),
   cancelPublish: (id: string) =>
     request<PublishJob>(`/api/publish-jobs/${id}/cancel`, { method: 'POST' }),
-  getAppSettings: () => request<Record<string, any>>('/api/settings/app'),
-  saveAppSettings: (body: Record<string, any>) =>
-    request<Record<string, any>>('/api/settings/app', { method: 'PUT', body: JSON.stringify(body) }),
+  getAppSettings: () => request<AppSettings>('/api/settings/app'),
+  saveAppSettings: (body: Partial<AppSettings> | Record<string, unknown>) =>
+    request<AppSettings>('/api/settings/app', { method: 'PUT', body: JSON.stringify(body) }),
   getCacheInfo: () => request<{ root: string; total_files: number; total_size_bytes: number; entries: Record<string, { files: number; size_bytes: number; path: string }>; disk_free_bytes: number; disk_total_bytes: number }>('/api/cache'),
   clearCache: (scope: string) => request<{ cleared: string; freed_bytes: number }>('/api/cache/clear', { method: 'POST', body: JSON.stringify({ scope }) }),
   healthDiagnostics: () => request<any>('/api/health/diagnostics'),

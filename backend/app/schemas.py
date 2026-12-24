@@ -183,6 +183,11 @@ class QCJobOptions(BaseModel):
     artifact_id: str = Field(min_length=1)
 
 
+class AnalysisJobOptions(BaseModel):
+    asset_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    force: bool = False
+
+
 class JobCreate(BaseModel):
     job_type: str = "fast_reel"
     options: dict = Field(default_factory=dict)
@@ -190,8 +195,8 @@ class JobCreate(BaseModel):
     @field_validator("job_type")
     @classmethod
     def _job_type(cls, v: str) -> str:
-        if v not in {"fast_reel", "qc_check", "timeline"}:
-            raise ValueError("job_type must be 'fast_reel', 'qc_check' or 'timeline'")
+        if v not in {"fast_reel", "qc_check", "timeline", "analysis"}:
+            raise ValueError("job_type must be 'fast_reel', 'qc_check', 'timeline' or 'analysis'")
         return v
 
 

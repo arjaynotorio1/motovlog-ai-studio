@@ -17,6 +17,7 @@ JOB_STAGES: dict[str, list[str]] = {
     "fast_reel": ["probe", "fast_run", "validate"],
     "qc_check": ["qc_measure", "validate_qc"],
     "timeline": ["prepare", "render", "validate"],
+    "analysis": ["prepare", "analysis", "validate"],
 }
 
 _queue: "queue.Queue[str]" = queue.Queue()
@@ -93,6 +94,11 @@ def stop_worker() -> None:
     _shutdown.set()
     for _ in list(_workers or [None]):
         _queue.put("")
+    for worker in list(_workers):
+        try:
+            worker.join(timeout=8.0)
+        except RuntimeError:
+            pass
 
 
 def _worker_loop() -> None:
@@ -225,6 +231,12 @@ def _process_inner(job_id: str, cancel_event: threading.Event) -> None:
         stage_total["n"] = 2
         run_stage("qc_measure", lambda: _stage_qc_measure(project_root, options, log, cancel_event))
         run_stage("validate_qc", lambda: _stage_validate_qc(project_root, job_id, log))
+    elif job_type == "analysis":
+        stage_total["n"] = 3
+        ctx: dict = {}
+        run_stage("prepare", lambda: _stage_analysis_prepare(project_id, options, log, ctx))
+        run_stage("analysis", lambda: _stage_analysis_run(project_id, job_id, options, log, cancel_event, ctx))
+        run_stage("validate", lambda: _stage_analysis_validate(project_id, job_id, ctx, log))
     elif job_type == "timeline":
         stage_total["n"] = 3
         ctx: dict = {}
@@ -510,6 +522,103 @@ def _fail_open_stages(db, job_id: str, message: str) -> None:
         stage.status = "failed"
         stage.error_details = message
         stage.finished_at = utcnow_iso()
+
+
+def _stage_analysis_prepare(project_id: str, options: dict, log: Callable, ctx: dict) -> dict:
+    from ..models import MediaAsset
+    with SessionLocal() as db:
+        project = db.get(Project, project_id)
+        if project is None:
+            raise _StageFailure("project missing")
+        q = select(MediaAsset).where(MediaAsset.project_id == project_id).order_by(MediaAsset.created_at)
+        assets = db.scalars(q).all()
+        aid = (options or {}).get("asset_id")
+        if aid:
+            assets = [a for a in assets if a.id == aid]
+        ids = []
+        missing = []
+        for a in assets:
+            if Path(a.managed_path).is_file():
+                ids.append(a.id)
+            else:
+                missing.append(Path(a.managed_path).name)
+        if not ids:
+            if missing:
+                raise _StageFailure("analysis source file missing: " + ", ".join(missing[:4]))
+            raise _StageFailure("no media assets to analyze")
+    ctx["asset_ids"] = ids
+    ctx["force"] = bool((options or {}).get("force"))
+    log(f"analysis prepare: {len(ids)} asset(s) force={ctx['force']}")
+    return {"assets": len(ids), "missing": len(missing)}
+
+
+def _stage_analysis_run(project_id: str, job_id: str, options: dict, log: Callable, cancel_event, ctx: dict) -> dict:
+    from ..agent import tools as agent_tools
+    from ..editor import footage
+    from ..models import MediaAsset
+    ids = ctx.get("asset_ids") or []
+    force = bool(ctx.get("force"))
+    results = []
+    for i, aid in enumerate(ids):
+        if cancel_event.is_set():
+            raise _Cancelled()
+        with SessionLocal() as db:
+            project = db.get(Project, project_id)
+            asset = db.get(MediaAsset, aid)
+            if project is None:
+                raise _StageFailure("project missing")
+            if asset is None or asset.project_id != project_id:
+                raise _StageFailure(f"asset {aid} missing")
+            try:
+                defn, row, key = agent_tools.resolve_provider(db)
+            except Exception:
+                defn = None
+            provider = (defn, row, key) if defn is not None else None
+            try:
+                data = footage.ensure_analysis(project, asset, provider=provider, force=force, cancel_event=cancel_event)
+            except RuntimeError as exc:
+                if cancel_event.is_set() or "cancelled" in str(exc).lower():
+                    raise _Cancelled()
+                raise _StageFailure(str(exc))
+            except Exception as exc:  # noqa: BLE001
+                raise _StageFailure(f"{type(exc).__name__}: {exc}")
+            vis = data.get("vision") or {}
+            results.append({"asset_id": aid, "filename": Path(asset.managed_path).name,
+                            "vision_used": bool(vis.get("used")), "scenes": len(data.get("scenes") or [])})
+            log(f"analysis complete {i + 1}/{len(ids)} asset={aid[:8]} vision={vis.get('used')} cuts={len(data.get('scenes') or [])}")
+            j = db.get(Job, job_id)
+            if j is not None:
+                j.progress = max(j.progress or 0, int(35 + 55 * (i + 1) / max(1, len(ids))))
+                db.commit()
+    ctx["results"] = results
+    return {"analyzed": len(results)}
+
+
+def _stage_analysis_validate(project_id: str, job_id: str, ctx: dict, log: Callable) -> dict:
+    from ..editor import footage
+    from ..models import MediaAsset
+    ids = ctx.get("asset_ids") or []
+    outputs = []
+    with SessionLocal() as db:
+        project = db.get(Project, project_id)
+        if project is None:
+            raise _StageFailure("project missing")
+        for aid in ids:
+            asset = db.get(MediaAsset, aid)
+            if asset is None:
+                raise _StageFailure(f"asset {aid} disappeared after analysis")
+            data = footage.cached_analysis(project, asset)
+            if not data:
+                raise _StageFailure(f"analysis output missing or stale for asset {aid[:8]}")
+            outputs.append({"asset_id": aid, "path": str(footage.analysis_file(project_id, aid)),
+                            "filename": Path(asset.managed_path).name, "scenes": len(data.get("scenes") or []),
+                            "vision_used": bool((data.get("vision") or {}).get("used"))})
+        j = db.get(Job, job_id)
+        if j is not None:
+            j.outputs_json = json.dumps({"analyses": outputs}, separators=(",", ":"))
+            db.commit()
+    log(f"analysis validated {len(outputs)} output(s)")
+    return {"analyses": len(outputs)}
 
 
 def _stage_timeline_prepare(project_id: str, log: Callable, ctx: dict, options: dict | None = None) -> dict:

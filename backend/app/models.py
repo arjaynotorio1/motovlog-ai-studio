@@ -162,6 +162,37 @@ class ChatMessage(Base):
     created_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso)
 
 
+class ChatExecution(Base):
+    __tablename__ = "chat_executions"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=new_id)
+    message_id: Mapped[str] = mapped_column(ForeignKey("chat_messages.id", ondelete="CASCADE"), nullable=False)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="running")
+    rollback_status: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[str] = mapped_column(Text, nullable=False, default=utcnow_iso)
+    finished_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class ChatExecutionAction(Base):
+    __tablename__ = "chat_execution_actions"
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True, default=new_id)
+    execution_id: Mapped[str] = mapped_column(ForeignKey("chat_executions.id", ondelete="CASCADE"), nullable=False)
+    action_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    action_type: Mapped[str] = mapped_column(Text, nullable=False)
+    action_json: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="pending")
+    result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    finished_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (UniqueConstraint("execution_id", "action_index", name="uq_chat_exec_action"),)
+
+
 class PublishJob(Base):
     __tablename__ = "publish_jobs"
 

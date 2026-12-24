@@ -8,6 +8,7 @@ from .config import settings
 from .db import Base, engine
 from .jobs import runner
 from .jobs import scheduler
+from .security import validate_local_request
 from .api import routes_artifacts, routes_chat, routes_edit_plan, routes_health, routes_jobs, routes_media, routes_media_ext, routes_media_library, routes_projects, routes_publish, routes_settings, routes_system
 
 
@@ -33,6 +34,19 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def local_request_guard(request: Request, call_next):
+    if request.url.path.startswith("/api/"):
+        rejection = validate_local_request(request.method, request.headers, settings.cors_origins)
+        if rejection is not None:
+            status, code, message = rejection
+            return JSONResponse(status_code=status, content={"error": {"code": code, "message": message}})
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
 
 
 @app.exception_handler(HTTPException)

@@ -4,6 +4,14 @@ import { api } from '../api'
 import type { Project, PublishJob } from '../api'
 import { fmtDate } from '../lib/aggregate'
 
+function publishBadge(status: string): string {
+  if (['published', 'dry_run'].includes(status)) return 'succeeded'
+  if (status === 'partially_published') return 'running'
+  if (status === 'failed') return 'failed'
+  if (['submitted', 'submitting', 'scheduled'].includes(status)) return 'running'
+  return ''
+}
+
 interface Row {
   project: Project
   job: PublishJob
@@ -96,19 +104,7 @@ export default function PublishingPage() {
                     ))}
                   </td>
                   <td>
-                    <span
-                      className={`badge badge-${
-                        ['submitted', 'dry_run'].includes(job.status)
-                          ? 'succeeded'
-                          : job.status === 'failed'
-                            ? 'failed'
-                            : job.status === 'scheduled'
-                              ? 'running'
-                              : ''
-                      }`}
-                    >
-                      {job.status}
-                    </span>
+                    <span className={`badge badge-${publishBadge(job.status)}`}>{job.status}</span>
                     {job.last_error && <div className="stage-error">{job.last_error.slice(0, 200)}</div>}
                   </td>
                   <td className="small">

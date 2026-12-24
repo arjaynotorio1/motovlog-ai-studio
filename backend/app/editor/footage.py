@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -47,17 +48,34 @@ def load_analysis(project_id: str, asset_id: str) -> dict | None:
         return None
 
 
-def detect_scene_cuts(path: Path) -> list[float]:
+def detect_scene_cuts(path: Path, cancel_event=None) -> list[float]:
+    cmd = [
+        _ffmpeg(), "-hide_banner", "-nostdin", "-i", str(path),
+        "-vf", f"select='gt(scene,{SCENE_THRESHOLD})',showinfo",
+        "-an", "-f", "null", "-",
+    ]
     try:
-        proc = subprocess.run(
-            [_ffmpeg(), "-hide_banner", "-nostdin", "-i", str(path),
-             "-vf", f"select='gt(scene,{SCENE_THRESHOLD})',showinfo",
-             "-an", "-f", "null", "-"],
-            capture_output=True, text=True, timeout=600,
-        )
+        if cancel_event is None:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            stderr, stdout = proc.stderr or "", proc.stdout or ""
+        else:
+            child = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                     encoding="utf-8", errors="replace")
+            started = time.monotonic()
+            while child.poll() is None:
+                if cancel_event.is_set():
+                    child.kill()
+                    child.wait(timeout=10)
+                    return []
+                if time.monotonic() - started > 600:
+                    child.kill()
+                    child.wait(timeout=10)
+                    return []
+                time.sleep(0.15)
+            stdout, stderr = child.communicate()
     except (OSError, subprocess.SubprocessError):
         return []
-    text = (proc.stderr or "") + (proc.stdout or "")
+    text = (stderr or "") + (stdout or "")
     cuts = sorted({round(float(m), 2) for m in re.findall(r"pts_time:([0-9]+\.?[0-9]*)", text)})
     return [c for c in cuts if c > 0.05][:300]
 
@@ -150,20 +168,34 @@ def _try_vision(provider, asset_name: str, duration: float, cuts: list[float], t
     }
 
 
-def ensure_analysis(project, asset, provider=None, force: bool = False) -> dict:
+def cached_analysis(project, asset) -> dict | None:
+    src = Path(asset.managed_path)
+    if not src.is_file():
+        return None
+    try:
+        st = src.stat()
+        meta = {"path": str(src.resolve()), "size_bytes": st.st_size, "mtime": int(st.st_mtime)}
+    except OSError:
+        return None
+    data = load_analysis(project.id, asset.id)
+    if data and data.get("source") == meta:
+        return data
+    return None
+
+
+def ensure_analysis(project, asset, provider=None, force: bool = False, cancel_event=None) -> dict:
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("analysis cancelled")
     src = Path(asset.managed_path)
     if not src.is_file():
         raise FileNotFoundError(f"media file missing: {src}")
+    if not force:
+        cached = cached_analysis(project, asset)
+        if cached is not None:
+            return cached
     st = src.stat()
     meta = {"path": str(src.resolve()), "size_bytes": st.st_size, "mtime": int(st.st_mtime)}
     path = analysis_file(project.id, asset.id)
-    if not force and path.is_file():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if data.get("source") == meta:
-                return data
-        except (OSError, json.JSONDecodeError):
-            pass
 
     duration = media_cache.probe_duration(src)
     if duration <= 0:
@@ -183,7 +215,11 @@ def ensure_analysis(project, asset, provider=None, force: bool = False) -> dict:
             pass
     contact = contact_file(project.id, asset.id)
     has_contact = _contact_sheet(thumbs, contact)
-    cuts = detect_scene_cuts(src)
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("analysis cancelled")
+    cuts = detect_scene_cuts(src, cancel_event=cancel_event)
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("analysis cancelled")
     if provider is not None:
         try:
             vision = _try_vision(provider, src.name, duration, cuts, thumbs)

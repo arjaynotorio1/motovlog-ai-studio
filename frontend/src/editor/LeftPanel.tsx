@@ -237,6 +237,8 @@ function MediaTab(props: LeftPanelProps) {
   const [previewAsset, setPreviewAsset] = useState<MediaAsset | null>(null)
   const [analysisOpen, setAnalysisOpen] = useState<string | null>(null)
   const [analysis, setAnalysis] = useState<Record<string, AssetAnalysis | 'loading' | { error: string }>>({})
+  const [analysisProgress, setAnalysisProgress] = useState<Record<string, string>>({})
+  const [analysisJobs, setAnalysisJobs] = useState<Record<string, string>>({})
   const fileRef = useRef<HTMLInputElement | null>(null)
 
   const filtered = useMemo(() => {
@@ -244,6 +246,36 @@ function MediaTab(props: LeftPanelProps) {
     if (!q) return assets
     return assets.filter((a) => a.filename.toLowerCase().includes(q))
   }, [assets, query])
+
+  const fetchAnalysisJob = async (assetId: string, force: boolean): Promise<AssetAnalysis> => {
+    setAnalysisProgress((prev) => ({ ...prev, [assetId]: 'queued' }))
+    let data = force
+      ? await api.refreshAnalysis(projectId, assetId)
+      : await api.getAnalysis(projectId, assetId)
+    if (!data.analysis_pending && data.status !== 'queued' && data.status !== 'running') {
+      return data
+    }
+    if (!data.job_id) {
+      throw new Error(data.reason || 'Analysis is waiting for an active project job to finish.')
+    }
+    const jobId = data.job_id
+    setAnalysisJobs((prev) => ({ ...prev, [assetId]: jobId }))
+    for (let i = 0; i < 240; i += 1) {
+      const job = await api.getJob(jobId)
+      setAnalysisProgress((prev) => ({ ...prev, [assetId]: job.status === 'running' ? 'running' : job.status }))
+      if (job.status === 'failed') throw new Error(job.error || `Analysis job ${jobId.slice(0, 8)} failed`)
+      if (job.status === 'cancelled') throw new Error(`Analysis job ${jobId.slice(0, 8)} was cancelled`)
+      if (job.status === 'succeeded') {
+        data = await api.getAnalysis(projectId, assetId)
+        if (!data.analysis_pending) {
+          setAnalysisJobs((prev) => { const n = { ...prev }; delete n[assetId]; return n })
+          return data
+        }
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 500))
+    }
+    throw new Error('Analysis is still running in the background; reopen this clip later.')
+  }
 
   const toggleAnalysis = async (assetId: string) => {
     if (analysisOpen === assetId) {
@@ -254,7 +286,7 @@ function MediaTab(props: LeftPanelProps) {
     if (analysis[assetId] && analysis[assetId] !== 'loading' && !('error' in (analysis[assetId] as object))) return
     setAnalysis((prev) => ({ ...prev, [assetId]: 'loading' }))
     try {
-      const data = await api.getAnalysis(projectId, assetId)
+      const data = await fetchAnalysisJob(assetId, false)
       setAnalysis((prev) => ({ ...prev, [assetId]: data }))
     } catch (e: any) {
       setAnalysis((prev) => ({ ...prev, [assetId]: { error: e.message || 'analysis failed' } }))
@@ -264,7 +296,7 @@ function MediaTab(props: LeftPanelProps) {
   const refreshAnalysis = async (assetId: string) => {
     setAnalysis((prev) => ({ ...prev, [assetId]: 'loading' }))
     try {
-      const data = await api.refreshAnalysis(projectId, assetId)
+      const data = await fetchAnalysisJob(assetId, true)
       setAnalysis((prev) => ({ ...prev, [assetId]: data }))
     } catch (e: any) {
       setAnalysis((prev) => ({ ...prev, [assetId]: { error: e.message || 'analysis failed' } }))
@@ -464,9 +496,27 @@ function MediaTab(props: LeftPanelProps) {
                 {open && (
                   <div className="nle-analysis">
                     {an === 'loading' || !an ? (
-                      <span className="nle-muted">Analyzing footage…</span>
+                      <>
+                        <span className="nle-muted" role="status">
+                          {analysisProgress[a.id] ? `Analysis ${analysisProgress[a.id]}…` : 'Analysis queued…'}
+                        </span>
+                        {analysisJobs[a.id] && (
+                          <button
+                            type="button"
+                            className="nle-small-btn"
+                            onClick={() => { void api.cancelJob(analysisJobs[a.id]).catch(() => {}) }}
+                          >
+                            Cancel analysis
+                          </button>
+                        )}
+                      </>
                     ) : 'error' in (an as object) ? (
-                      <span className="nle-error-text">{(an as { error: string }).error}</span>
+                      <>
+                        <span className="nle-error-text">{(an as { error: string }).error}</span>
+                        <button type="button" className="nle-small-btn" onClick={() => refreshAnalysis(a.id)}>
+                          Retry analysis
+                        </button>
+                      </>
                     ) : (
                       <>
                         {(an as AssetAnalysis).vision?.used ? (

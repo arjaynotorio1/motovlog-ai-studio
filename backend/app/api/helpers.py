@@ -24,8 +24,5 @@ def unique_slug(base: str, parent: Path) -> str:
 
 
 def is_inside(child: Path, parent: Path) -> bool:
-    try:
-        child.resolve().relative_to(parent.resolve())
-        return True
-    except (ValueError, OSError):
-        return False
+    from ..security import is_within
+    return is_within(child, parent)

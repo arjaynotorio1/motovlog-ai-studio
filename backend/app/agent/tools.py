@@ -671,14 +671,30 @@ def _tool_analysis(db: Session, project: Project, action: dict, provider) -> dic
         assets = [a for a in assets if a.id == action["asset_id"]]
         if not assets:
             return _err("media asset not found in this project", "Asset not found")
+    from .routes_media_ext import _queue_or_active_analysis
     out = []
+    queued = 0
     for a in assets:
-        info = footage.ensure_analysis(project, a, provider=provider)
+        info = footage.cached_analysis(project, a)
+        if info is None:
+            job, waiting = _queue_or_active_analysis(db, project, a, force=False)
+            queued += 1
+            out.append({
+                "asset_id": a.id,
+                "filename": Path(a.managed_path).name,
+                "status": job.status if job is not None else "pending",
+                "analysis_pending": True,
+                "job_id": job.id if job is not None else None,
+                "reason": waiting or f"analysis job is {job.status if job is not None else 'queued'}",
+            })
+            continue
         vis = info.get("vision") or {}
         out.append(
             {
                 "asset_id": a.id,
                 "filename": Path(a.managed_path).name,
+                "status": "ready",
+                "analysis_pending": False,
                 "duration_s": info.get("duration_s"),
                 "has_contact_sheet": info.get("has_contact_sheet"),
                 "scene_cuts_s": (info.get("scenes") or [])[:20],
@@ -690,7 +706,11 @@ def _tool_analysis(db: Session, project: Project, action: dict, provider) -> dic
                 },
             }
         )
-    return {"ok": True, "summary": f"Read footage analysis for {len(out)} clip(s)", "assets": out}
+    return {
+        "ok": True,
+        "summary": f"Read footage analysis for {len(out)} clip(s)" + (f" ({queued} queued in background)" if queued else ""),
+        "assets": out,
+    }
 
 
 def _tool_find_pauses(db: Session, project: Project, action: dict) -> dict:
@@ -1336,8 +1356,6 @@ def execute_auto(db: Session, project: Project, action: dict, provider=None) -> 
             }
 
         if atype == "refresh_analysis":
-            from ..editor import footage
-
             assets = db.scalars(
                 select(MediaAsset).where(MediaAsset.project_id == project.id).order_by(MediaAsset.created_at)
             ).all()
@@ -1347,21 +1365,13 @@ def execute_auto(db: Session, project: Project, action: dict, provider=None) -> 
                     return {"ok": False, "error": "media asset not found in this project", "summary": "Asset not found"}
             if not assets:
                 return {"ok": False, "error": "no media assets in this project", "summary": "No media assets"}
-            summaries = []
-            for a in assets:
-                info = footage.ensure_analysis(project, a, provider=provider, force=True)
-                vis = info.get("vision") or {}
-                summaries.append({
-                    "asset_id": a.id,
-                    "filename": Path(a.managed_path).name,
-                    "vision_used": bool(vis.get("used")),
-                    "vision_summary": vis.get("summary"),
-                    "scene_cuts": len(info.get("scenes") or []),
-                })
+            from ..api.routes_jobs import queue_analysis_job
+            job = queue_analysis_job(db, project.id, asset_id=action.get("asset_id"), force=True)
             return {
                 "ok": True,
-                "summary": f"Refreshed footage analysis for {len(summaries)} clip(s)",
-                "result": {"assets": summaries},
+                "summary": f"Analysis job queued in background for {len(assets)} clip(s) (job {job.id[:8]})",
+                "result": {"job_id": job.id, "job_type": "analysis", "status": job.status,
+                           "asset_id": action.get("asset_id"), "asset_count": len(assets)},
             }
 
         if atype == "generate_caption":

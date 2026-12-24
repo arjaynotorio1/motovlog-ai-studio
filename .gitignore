@@ -34,3 +34,4 @@ external_docs/
 
 # launcher file backups (pre-change safety copies)
 scripts/_backup/
+client_secret_*.json

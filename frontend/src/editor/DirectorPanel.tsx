@@ -10,12 +10,13 @@ const SUGGESTION_ICONS = ['✂', '▤', '✓', '◎', '♫', '✦']
 const PLAN_ACTION_TYPES = new Set([
   'edit_timeline', 'undo_timeline', 'redo_timeline', 'copy_aspect', 'delete_media', 'refresh_analysis',
 ])
-const JOB_ACTION_TYPES = new Set(['render_timeline', 'create_fast_job', 'qc_check', 'retry_job'])
+const JOB_ACTION_TYPES = new Set(['render_timeline', 'create_fast_job', 'qc_check', 'retry_job', 'refresh_analysis'])
 
 const JOB_TYPE_BY_ACTION: Record<string, string> = {
   render_timeline: 'timeline',
   create_fast_job: 'fast_reel',
   qc_check: 'qc_check',
+  refresh_analysis: 'analysis',
 }
 
 const JOB_STAGE_LABELS: Record<string, string> = {
@@ -26,6 +27,7 @@ const JOB_STAGE_LABELS: Record<string, string> = {
   fast_run: 'Building reel',
   qc_measure: 'Measuring quality',
   validate_qc: 'Writing QC report',
+  analysis: 'Analyzing footage and vision',
 }
 
 const ACTIVE_JOB_STATUSES = new Set(['queued', 'running'])
@@ -40,6 +42,8 @@ function jobLabel(jobType?: string): string {
       return 'Cutting fast reel'
     case 'qc_check':
       return 'Running QC check'
+    case 'analysis':
+      return 'Analyzing footage'
     default:
       return 'Running job'
   }
@@ -274,6 +278,10 @@ export default function DirectorPanel({
     }
   })
   const [messages, setMessages] = useState<LocalMessage[]>([])
+  const [olderCursor, setOlderCursor] = useState<string | null>(null)
+  const [hasMore, setHasMore] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const [executingId, setExecutingId] = useState<string | null>(null)
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
@@ -308,17 +316,41 @@ export default function DirectorPanel({
     try {
       const b = await api.chatHistory(projectId)
       setMessages(b.messages)
+      setOlderCursor(b.older_cursor)
+      setHasMore(Boolean(b.has_more))
     } catch {
       /* project may have been deleted */
     }
   }, [projectId])
+
+  const loadOlderMessages = useCallback(async () => {
+    if (!olderCursor || loadingOlder) return
+    setLoadingOlder(true)
+    setError('')
+    try {
+      const b = await api.chatHistory(projectId, { before: olderCursor })
+      setMessages((prev) => {
+        const seen = new Set(prev.map((m) => m.id))
+        return [...b.messages.filter((m) => !seen.has(m.id)), ...prev]
+      })
+      setOlderCursor(b.older_cursor)
+      setHasMore(Boolean(b.has_more))
+    } catch (e: any) {
+      setError(e.message || 'Could not load older messages')
+    } finally {
+      setLoadingOlder(false)
+    }
+  }, [projectId, olderCursor, loadingOlder])
 
   useEffect(() => {
     let alive = true
     api
       .chatHistory(projectId)
       .then((b) => {
-        if (alive) setMessages(b.messages)
+        if (!alive) return
+        setMessages(b.messages)
+        setOlderCursor(b.older_cursor)
+        setHasMore(Boolean(b.has_more))
       })
       .catch(() => {})
     return () => {
@@ -470,7 +502,9 @@ export default function DirectorPanel({
   }
 
   async function execute(m: ChatMessage) {
+    if (executingId) return
     setError('')
+    setExecutingId(m.id)
     try {
       const res = await api.executeChatActions(m.id)
       if (res.project_deleted) {
@@ -484,8 +518,14 @@ export default function DirectorPanel({
       const jobStarted = (res.jobs || []).length > 0 || (res.results || []).some((r) => r.type === 'retry_publish')
       if (planChanged) onPlanChanged()
       if (jobStarted) onJobCreated()
+      if (res.status === 'partial' || res.status === 'failed') {
+        setError(res.execution?.error || 'Some proposed actions did not complete; review the recovery details below.')
+      }
     } catch (e: any) {
       setError(e.message || 'Action failed')
+      await reloadMessages()
+    } finally {
+      setExecutingId(null)
     }
   }
 
@@ -579,6 +619,18 @@ export default function DirectorPanel({
             </p>
           </div>
         )}
+        {hasMore && (
+          <div className="nle-chat-more">
+            <button
+              type="button"
+              className="nle-small-btn"
+              disabled={loadingOlder}
+              onClick={() => void loadOlderMessages()}
+            >
+              {loadingOlder ? 'Loading older...' : 'Load older messages'}
+            </button>
+          </div>
+        )}
         {messages.map((m) => {
           const actions = m.actions || []
           const trails = m.tool_trail || []
@@ -640,7 +692,9 @@ export default function DirectorPanel({
                             )}
                             <div className="nle-form-actions">
                               <button type="button" className="nle-ghost-btn" onClick={() => dismiss(m)}>Dismiss</button>
-                              <button type="button" className="nle-small-btn active" onClick={() => execute(m)}>Run this</button>
+                              <button type="button" className="nle-small-btn active" disabled={executingId === m.id} onClick={() => execute(m)}>
+                                {executingId === m.id ? 'Running...' : 'Run this'}
+                              </button>
                             </div>
                           </div>
                         )
@@ -654,17 +708,22 @@ export default function DirectorPanel({
                         (action.result && typeof (action.result as Record<string, unknown>).job_type === 'string'
                           ? String((action.result as Record<string, unknown>).job_type)
                           : '')
-                      const badge = action.failed || liveStatus === 'failed'
-                        ? 'failed'
-                        : liveStatus && ACTIVE_JOB_STATUSES.has(liveStatus)
-                          ? 'working'
-                          : liveStatus === 'cancelled'
-                            ? 'cancelled'
-                            : action.applied
-                              ? 'executed'
-                              : m.status === 'dismissed'
-                                ? 'dismissed'
-                                : m.status
+                      const pendingRecovery = !action.applied && !action.failed && !action.rolled_back && (m.status === 'partial' || m.status === 'failed')
+                      const badge = action.rolled_back
+                        ? 'rolled_back'
+                        : action.failed || liveStatus === 'failed'
+                          ? 'failed'
+                          : liveStatus && ACTIVE_JOB_STATUSES.has(liveStatus)
+                            ? 'working'
+                            : liveStatus === 'cancelled'
+                              ? 'cancelled'
+                              : action.applied
+                                ? 'executed'
+                                : pendingRecovery
+                                  ? 'pending'
+                                  : m.status === 'dismissed'
+                                    ? 'dismissed'
+                                    : m.status
                       const detail = jobId
                         ? `job ${shortId(jobId)}${liveStatus ? ` · ${liveStatus}` : ''}`
                         : actionDetail(action)
@@ -677,6 +736,12 @@ export default function DirectorPanel({
                             </span>
                             <span className="nle-action-desc">{describeAction(action)}</span>
                             {detail && <span className="nle-action-detail">{detail}</span>}
+                            {action.rolled_back && (
+                              <span className="nle-action-detail">rolled back: {String(action.rollback_detail || action.rollback_status || 'completed')}</span>
+                            )}
+                            {action.failed && action.error && (
+                              <span className="nle-action-detail nle-error-text">{String(action.error).slice(0, 180)}</span>
+                            )}
                           </div>
                           {jobId && tracked && (
                             <JobProgress
@@ -694,6 +759,23 @@ export default function DirectorPanel({
                     })}
                   </div>
                 )}
+                {(m.status === 'partial' || m.status === 'failed') && actions.some((a) => !a.applied) && (
+                  <div className="nle-recovery-block" role="status">
+                    <span className="nle-proposed-title">
+                      Recovery: {m.status}
+                      {m.execution?.attempt ? ` (attempt ${m.execution.attempt})` : ''}
+                      {m.execution?.rollback_status ? ` - rollback ${m.execution.rollback_status}` : ''}
+                    </span>
+                    {m.execution?.error && <span className="nle-muted nle-tiny">{String(m.execution.error).slice(0, 220)}</span>}
+                    <span className="nle-muted nle-tiny">Retry runs only failed or pending actions; already completed actions are skipped.</span>
+                    <div className="nle-form-actions">
+                      <button type="button" className="nle-ghost-btn" disabled={executingId === m.id} onClick={() => dismiss(m)}>Dismiss</button>
+                      <button type="button" className="nle-small-btn active" disabled={executingId === m.id} onClick={() => execute(m)}>
+                        {executingId === m.id ? 'Retrying...' : 'Retry remaining'}
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {m.warnings.length > 0 && (
                   <ul className="nle-warn-list">
                     {m.warnings.map((w, i) => (
@@ -707,7 +789,7 @@ export default function DirectorPanel({
             </div>
           )
         })}
-        {(sending || activeJobs.length > 0) && (
+        {(sending || activeJobs.length > 0 || executingId) && (
           <div className="nle-chat-msg assistant nle-working-msg" role="status" aria-live="polite">
             <RobotBadge small />
             <div className="nle-chat-bubble assistant thinking nle-working-bubble">
@@ -718,6 +800,9 @@ export default function DirectorPanel({
                     <span>AI Director is thinking</span>
                     <span className="nle-typing-dots" aria-hidden="true"><i /><i /><i /></span>
                   </strong>
+                )}
+                {executingId && (
+                  <strong className="nle-working-title"><span className="nle-spinner" aria-hidden="true" /> Executing proposed actions...</strong>
                 )}
                 {activeJobs.map((t) => {
                   const job = jobState[t.id]

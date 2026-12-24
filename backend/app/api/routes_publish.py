@@ -115,6 +115,7 @@ def _submit_publish_job(db: Session, job: PublishJob) -> PublishJob:
                 res.state = "submitted"
                 res.detail = (detail or "")[:2000] or None
                 res.updated_at = utcnow_iso()
+        _recompute_publish_status(db, job)
     else:
         job.status = "failed"
         job.last_error = detail
@@ -230,6 +231,49 @@ def artifact_size(path: str) -> int | None:
         return None
 
 
+def _recompute_publish_status(db: Session, job: PublishJob) -> str:
+    """Derive overall status from per-platform result states.
+
+    Dry-run and cancelled jobs keep their explicit states. Terminal successful
+    platform results are never downgraded by later failed/duplicate callbacks.
+    """
+    if job.mode == "dry_run":
+        return job.status
+    if job.status == "cancelled":
+        return job.status
+    results = db.scalars(
+        select(PublishResult).where(PublishResult.publish_job_id == job.id)
+    ).all()
+    states = [(r.state or "pending").lower() for r in results]
+    if not states:
+        return job.status
+    published = sum(1 for s in states if s == "published")
+    failed = sum(1 for s in states if s == "failed")
+    pending = sum(1 for s in states if s in ("pending", "submitted", "submitting", "scheduled", "queued"))
+    if published == len(states):
+        derived = "published"
+    elif published > 0 and failed > 0:
+        derived = "partially_published"
+    elif failed == len(states):
+        derived = "failed"
+    elif pending > 0:
+        # Keep a submission-level failure if webhook delivery itself failed;
+        # otherwise accepted by n8n and final platform outcomes are pending.
+        derived = "submitted" if job.status in ("submitted", "submitting") else job.status
+    elif published > 0:
+        derived = "published"
+    elif failed > 0:
+        derived = "failed"
+    else:
+        derived = job.status
+    if job.status not in ("scheduled", "failed") or derived in ("published", "partially_published"):
+        job.status = derived
+    elif job.status == "failed" and derived != "failed":
+        # A late callback for an already-failed submission can still prove a platform outcome.
+        job.status = derived
+    return job.status
+
+
 def _publish_out(db: Session, job: PublishJob) -> dict:
     results = db.scalars(
         select(PublishResult).where(PublishResult.publish_job_id == job.id).order_by(PublishResult.platform)
@@ -286,6 +330,10 @@ def cancel_publish(job_id: str, db: Session = Depends(get_db)):
     if job.status != "scheduled":
         raise error(409, "not_cancellable", f"publish job status is '{job.status}'")
     job.status = "cancelled"
+    for res in db.scalars(select(PublishResult).where(PublishResult.publish_job_id == job.id)):
+        if res.state in ("pending", "scheduled", "submitted"):
+            res.state = "cancelled"
+            res.updated_at = utcnow_iso()
     db.commit()
     return _publish_out(db, job)
 
@@ -314,9 +362,40 @@ def publish_callback(
     ).first()
     if result is None:
         raise error(404, "no_result", "publish result row missing")
-    result.state = body.state
-    result.external_id = body.external_id
-    result.detail = body.detail
-    result.updated_at = utcnow_iso()
+    previous = (result.state or "").lower()
+    incoming = body.state.lower()
+    ignored = False
+    # A terminal successful platform state is never downgraded by a duplicate
+    # or out-of-order failed callback. Duplicate callbacks are idempotent.
+    if previous == "published" and incoming == "failed":
+        ignored = True
+        if body.detail and not result.detail:
+            result.detail = body.detail[:2000]
+    elif previous == "published" and incoming == "published":
+        if body.external_id and not result.external_id:
+            result.external_id = body.external_id
+        if body.detail:
+            result.detail = body.detail[:2000]
+        result.updated_at = utcnow_iso()
+    elif previous == "failed" and incoming == "published":
+        result.state = "published"
+        result.external_id = body.external_id or result.external_id
+        result.detail = body.detail
+        result.updated_at = utcnow_iso()
+    elif previous == incoming:
+        if body.external_id:
+            result.external_id = body.external_id
+        if body.detail is not None:
+            result.detail = body.detail
+        result.updated_at = utcnow_iso()
+    else:
+        result.state = incoming
+        result.external_id = body.external_id
+        result.detail = body.detail
+        result.updated_at = utcnow_iso()
+    overall = _recompute_publish_status(db, job)
     db.commit()
-    return {"publish_job_id": job.id, "platform": body.platform, "state": result.state}
+    return {
+        "publish_job_id": job.id, "platform": body.platform, "state": result.state,
+        "status": overall, "ignored": ignored,
+    }

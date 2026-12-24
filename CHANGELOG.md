@@ -1,5 +1,35 @@
 # Changelog
 
+## 2026-12-24 - Engineering remediation: reliability, security, frontend robustness, publishing lifecycle, test hygiene
+
+**Backend reliability**
+- AI Director confirm-first execution moved to durable journal (`chat_executions`, `chat_execution_actions`, migration `e5f6a7b8c9d0`): whole-batch prevalidation, per-action states, retry skipping completed actions, safe compensating rollback (approval/dry-run publish job) with truthful `rollback_status`, partial/failed message status, structured response, no duplicate completed actions. `dismiss` accepts partial/failed.
+- Job creation race: `_create_job_internal` catches active-job partial-unique `IntegrityError`, rolls back and returns `409 job_active`; edit-plan head/revision first-hit creation race also handled (IntegrityError fallback).
+- Background `analysis` job type (`prepare`/`analysis`/`validate`) with cache reuse, progress, cancellation (`detect_scene_cuts` cancel-aware), outputs; async media analysis endpoints return pending/job_id; LeftPanel polls with progress/cancel/retry; chat context no longer runs analysis inline.
+- Worker shutdown joins threads; job outputs/stage validation unchanged. `refresh_analysis` AI action queues analysis job.
+
+**Security & operations**
+- `/api/*` local request guard: loopback Host validation, same-origin/configured local Origin validation, `Sec-Fetch-Site` cross-site rejection, mutating Referer check, security headers; tests for legitimate/malicious origins/hosts. CORS alone no longer the defense.
+- `security.is_within` normalized containment used by `helpers.is_inside`; boundary+junction/linked-original protection tests.
+- OAuth client secret JSON moved from `external_docs/` to `%USERPROFILE%\.motovlog-production-suite\oauth\`; global `client_secret_*.json` ignore; setup notes updated without exposing secret.
+- `scripts/stop-studio.ps1` rewritten to use pidfile/signature/ancestry ownership verification, active-job confirmation/`-Force`, listener confirmation, meaningful exit codes; foreign listener safety tested.
+
+**Frontend**
+- Chat history pagination: newest page default, stable cursor, chronological response, `has_more`/`older_cursor`; DirectorPanel ?Load older messages? preserves existing messages; >200-message test.
+- `api.jobLog` checks HTTP status/parses error envelope; shared request helper normalizes `ApiError` kinds (http/network/timeout/aborted/parse) and safe fallbacks; tests for success/empty/403/404/500/malformed/network/abort.
+- DirectorPanel shows execution progress, success/failed/pending/rolled_back actions, rollback status, Retry remaining/Dismiss recovery controls; analysis UI shows queued/running/cancel/retry; added `AppSettings` and `PublishStatus` typings (incremental strictness; global strict-mode cleanup remains future work).
+- PublishingPanel/PublishingPage badge/status handling for published/partially_published/failed/submitted and explicit separation of local export vs external publishing.
+
+**Publishing lifecycle**
+- `PublishJob.status` derived from per-platform results; callbacks idempotent/order-safe, never downgrade `published`; cancel marks pending results cancelled. Tests cover partial, all-failed, out-of-order, duplicate downgrade prevention, recovery to published.
+
+**Test infrastructure**
+- Pytest session root shared safely via env; session finish disposes engine and removes its own disposable test-run dir unless `STUDIO_KEEP_TEST_RUN=1`.
+- `app/test_cleanup.py`, `backend/scripts/clean_test_run.py`, `scripts/clean-test-run.ps1`: dry-run manifest by default; scoped delete only 8-hex dirs under a `test-run` root; safety tests prove projects/originals/DB/logs/exports untouched. Historical 28.88 GB test-run data left for reviewed cleanup.
+- New `backend/tests/test_remediation.py` (18 tests): execution journal failure/rollback/retry/precheck/duplicate, job concurrency+IntegrityError, chat pagination, analysis job/cancel/refresh, local security, fs boundaries/cleanup, publishing terminal states, source fingerprint protection.
+- Frontend new `tests/api.test.ts` (8 tests) + existing suites -> **19 tests** across 5 files.
+- Full regression: backend **126 passed** (`pytest backend/tests -q`, 305.95s, no failures); frontend build clean; `npm test` **19 passed**; platform lifecycle suite **35/35 passed** (304s); live platform smoke passed (health/SPA, security 403/400/200 checks, background analysis job complete, chat pagination shape, custom 360x450 24fps timeline render with revision-bound artifact/probe, scratch cleanup with linked original untouched); copied production DB migration check `d4e5f6a7b8c9 -> e5f6a7b8c9d0` -> integrity `ok`, FK violations `0`, new execution tables present.
+
 ## 2026-12-24 - Finish remaining R005 accessibility + R050 arbitrary multi-clip grouping
 
 **R050 ? arbitrary multi-clip grouping**

@@ -33,12 +33,15 @@ export default function AgentLogsPage() {
 
   const fetchLog = useCallback(async (jobId: string) => {
     setLoadingLog(true)
+    setError('')
     try {
       const { text, size: s } = await api.jobLog(jobId, 0)
       setLog(text)
       setSize(s)
     } catch (e: any) {
-      setError(e.message)
+      setLog('')
+      setSize(0)
+      setError(e.message || 'Could not load job log')
     } finally {
       setLoadingLog(false)
     }

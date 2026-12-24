@@ -52,9 +52,17 @@ def test_analysis_with_vision_provider(client, fixture_clip, fake_provider, monk
     pid, asset = _setup_project(client, fixture_clip)
     before = state["vision_hits"]
 
+    from tests.conftest import poll_job
+    r = client.get(f"/api/projects/{pid}/media/{asset['id']}/analysis")
+    assert r.status_code == 200, r.text
+    pending = r.json()
+    assert pending["analysis_pending"] is True and pending["job_id"], pending
+    job = poll_job(client, pending["job_id"], timeout_s=300)
+    assert job["status"] == "succeeded", job
     r = client.get(f"/api/projects/{pid}/media/{asset['id']}/analysis")
     assert r.status_code == 200, r.text
     body = r.json()
+    assert body["status"] == "ready"
     assert body["vision"]["used"] is True, body
     assert "rider" in body["vision"]["summary"].lower()
     assert body["vision"]["scenes"]
@@ -68,10 +76,14 @@ def test_analysis_with_vision_provider(client, fixture_clip, fake_provider, monk
 
     r = client.get(f"/api/projects/{pid}/media/{asset['id']}/analysis")
     assert r.status_code == 200
+    assert r.json()["status"] == "ready"
     assert state["vision_hits"] == before + 1
 
     r = client.post(f"/api/projects/{pid}/media/{asset['id']}/analysis")
     assert r.status_code == 200, r.text
+    assert r.json()["job_id"]
+    job2 = poll_job(client, r.json()["job_id"], timeout_s=300)
+    assert job2["status"] == "succeeded", job2
     assert state["vision_hits"] == before + 2
 
 

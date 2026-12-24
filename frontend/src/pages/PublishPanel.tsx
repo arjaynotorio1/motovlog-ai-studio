@@ -2,6 +2,14 @@ import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
 import type { PublishJob } from '../api'
 
+function publishBadge(status: string): string {
+  if (['published', 'dry_run'].includes(status)) return 'succeeded'
+  if (status === 'partially_published') return 'running'
+  if (status === 'failed') return 'failed'
+  if (['submitted', 'submitting', 'scheduled'].includes(status)) return 'running'
+  return ''
+}
+
 const ALL_PLATFORMS = ['instagram_reels', 'youtube_shorts', 'tiktok', 'youtube']
 
 export default function PublishPanel({ projectId, latestFinalId }: { projectId: string; latestFinalId: string | null }) {
@@ -179,6 +187,7 @@ export default function PublishPanel({ projectId, latestFinalId }: { projectId: 
           </div>
         </form>
       )}
+      <p className="muted small">Local export is separate from publishing. n8n acceptance is <b>submitted</b>; only platform callbacks produce <b>published</b>, <b>partially_published</b> or <b>failed</b>.</p>
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <p className="notice" role="status" aria-live="polite">{notice}</p>}
 
@@ -207,19 +216,7 @@ export default function PublishPanel({ projectId, latestFinalId }: { projectId: 
                   ))}
                 </td>
                 <td>
-                  <span
-                    className={`badge badge-${
-                      ['submitted', 'dry_run'].includes(j.status)
-                        ? 'succeeded'
-                        : j.status === 'failed'
-                          ? 'failed'
-                          : j.status === 'scheduled'
-                            ? 'running'
-                            : ''
-                    }`}
-                  >
-                    {j.status}
-                  </span>
+                  <span className={`badge badge-${publishBadge(j.status)}`}>{j.status}</span>
                   {j.last_error && <div className="stage-error">{j.last_error.slice(0, 300)}</div>}
                 </td>
                 <td>

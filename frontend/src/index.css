@@ -1959,3 +1959,9 @@ canvas.pc-thumb, canvas.review-thumb { width: 100%; height: 100%; object-fit: co
 .nle-clip.grouped { border-top-color: #38bdf8; border-bottom-color: #38bdf8; }
 .nle-clip.grouped.selected { box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.55), 0 0 14px rgba(56, 189, 248, 0.35); }
 .nle-badge-group { right: 3px; top: 2px; background: #0369a1; font-weight: 800; font-size: 8px; }
+
+/* Chat execution recovery */
+.nle-chat-more { display: flex; justify-content: center; padding: 2px 0 6px; }
+.nle-action-badge.pending { color: var(--warn); border-color: rgba(224, 168, 58, 0.35); }
+.nle-action-badge.rolled_back { color: #93c5fd; border-color: rgba(147, 197, 253, 0.4); }
+.nle-recovery-block { display: flex; flex-direction: column; gap: 6px; margin-top: 7px; padding: 7px 8px; border: 1px solid rgba(224, 168, 58, 0.45); border-radius: 8px; background: rgba(224, 168, 58, 0.08); }

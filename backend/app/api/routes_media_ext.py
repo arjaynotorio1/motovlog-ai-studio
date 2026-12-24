@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from ..config import AUDIO_EXTS
 from ..db import get_db
 from ..editor import media_cache
-from ..models import MediaAsset, MusicAsset, utcnow_iso
+from ..models import Job, MediaAsset, MusicAsset, utcnow_iso
 from .helpers import error, is_inside
 from .routes_artifacts import _open_shared
 from .routes_projects import get_project_or_404
@@ -214,40 +214,67 @@ def music_waveform(project_id: str, filename: str, db: Session = Depends(get_db)
         raise error(500, "waveform_failed", str(exc))
 
 
+def _analysis_pending(project_id: str, asset, job: Job | None, message: str | None = None) -> dict:
+    status = job.status if job is not None else "pending"
+    return {
+        "asset_id": asset.id,
+        "filename": Path(asset.managed_path).name,
+        "status": status,
+        "analysis_pending": True,
+        "job_id": job.id if job is not None else None,
+        "reason": message or f"analysis job {status}",
+        "keyframes": [],
+        "has_contact_sheet": False,
+        "scenes": [],
+        "vision": {"used": False, "reason": message or f"analysis {status}"},
+        "generated_at": None,
+    }
+
+
+def _queue_or_active_analysis(db: Session, project, asset, force: bool) -> tuple[Job | None, str | None]:
+    from .routes_jobs import queue_analysis_job
+    active = db.scalars(
+        select(Job).where(Job.project_id == project.id, Job.status.in_(["queued", "running"]))
+        .order_by(Job.created_at.desc()).limit(1)
+    ).first()
+    if active is not None:
+        if active.job_type == "analysis":
+            try:
+                opts = json.loads(active.options_json or "{}")
+            except json.JSONDecodeError:
+                opts = {}
+            if opts.get("asset_id") in (None, asset.id):
+                return active, None
+        return None, f"analysis waiting: project has an active {active.job_type} job ({active.id[:8]}, {active.status})"
+    try:
+        return queue_analysis_job(db, project.id, asset.id, force=force), None
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+        return None, detail.get("message") or "analysis could not be queued"
+
+
 @router.get("/media/{asset_id}/analysis")
 def media_analysis(project_id: str, asset_id: str, force: bool = Query(default=False), db: Session = Depends(get_db)):
     project = get_project_or_404(project_id, db)
     asset, _ = _asset_or_404(db, project, asset_id)
     from ..editor import footage
-    from .routes_chat import _resolve_provider
-    try:
-        defn, row, key = _resolve_provider(db)
-    except Exception:  # noqa: BLE001
-        defn = None
-    provider = (defn, row, key) if defn is not None else None
-    try:
-        data = footage.ensure_analysis(project, asset, provider=provider, force=force)
-    except Exception as exc:  # noqa: BLE001
-        raise error(500, "analysis_failed", str(exc))
-    return footage.analysis_with_urls(project_id, asset_id, data)
+    cached = footage.cached_analysis(project, asset) if not force else None
+    if cached is not None:
+        data = footage.analysis_with_urls(project_id, asset_id, cached)
+        data["status"] = "ready"
+        data["analysis_pending"] = False
+        data["job_id"] = None
+        return data
+    job, waiting = _queue_or_active_analysis(db, project, asset, force=False)
+    return _analysis_pending(project_id, asset, job, waiting)
 
 
 @router.post("/media/{asset_id}/analysis")
 def media_analysis_refresh(project_id: str, asset_id: str, db: Session = Depends(get_db)):
     project = get_project_or_404(project_id, db)
     asset, _ = _asset_or_404(db, project, asset_id)
-    from ..editor import footage
-    from .routes_chat import _resolve_provider
-    try:
-        defn, row, key = _resolve_provider(db)
-    except Exception:  # noqa: BLE001
-        defn = None
-    provider = (defn, row, key) if defn is not None else None
-    try:
-        data = footage.ensure_analysis(project, asset, provider=provider, force=True)
-    except Exception as exc:  # noqa: BLE001
-        raise error(500, "analysis_failed", str(exc))
-    return footage.analysis_with_urls(project_id, asset_id, data)
+    job, waiting = _queue_or_active_analysis(db, project, asset, force=True)
+    return _analysis_pending(project_id, asset, job, waiting)
 
 
 @router.get("/media/{asset_id}/contact")

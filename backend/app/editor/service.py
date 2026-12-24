@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import AUDIO_EXTS
@@ -200,8 +201,16 @@ def get_or_create_doc(db: Session, project, aspect: str | None = None) -> tuple[
         head = EditPlanHead(project_id=project.id, aspect=aspect, cursor=1, max_revision=1)
         db.add(rev)
         db.add(head)
-        db.commit()
-        db.refresh(head)
+        try:
+            db.commit()
+        except IntegrityError:
+            # Two first-hit requests raced to create the same aspect head/revision.
+            db.rollback()
+            head = db.get(EditPlanHead, (project.id, aspect))
+            if head is None:
+                raise
+        else:
+            db.refresh(head)
     cur = _revision(db, project.id, aspect, head.cursor)
     if cur is None:
         raise PlanError("edit-plan revision missing")

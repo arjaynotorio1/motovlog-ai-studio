@@ -192,3 +192,28 @@ Working task list. Milestone definitions and acceptance criteria live in `IMPLEM
 - [x] `CHANGELOG.md` maintained per milestone (M0–M9 + AI-VID redesign)
 - [ ] Session notes at the end of substantial sessions (`docs/session-notes/`) — optional, deferred
 - [x] Milestone status updated here and in `IMPLEMENTATION_PLAN.md` at each close
+
+## Engineering remediation pass (2026-12-24) - COMPLETE (see final report for verification details)
+
+### Completed
+- [x] AI Director durable execution journal + prevalidation + partial retry skipping completed actions + safe compensation/rollback reporting + frontend recovery UI
+- [x] Job creation concurrency race -> `IntegrityError` rollback -> `409 job_active`; edit-plan head race also fixed
+- [x] Background `analysis` jobs (cancellable, cached, progress, retry) replacing sync analysis in media/chat paths; UI status/cancel/retry; chat context reports state without blocking
+- [x] Worker pool shutdown joins threads; recovery/stage/cancellation tests
+- [x] Local Host/Origin/Sec-Fetch/Referer guard on `/api/*`, security headers, security tests
+- [x] Filesystem containment hardening (`security.is_within`) + boundary/original protection tests
+- [x] OAuth client secret JSON relocated outside repository + gitignore + setup note update (no secret committed/logged)
+- [x] Legacy `stop-studio.ps1` rewritten to verify ownership/active jobs/force; foreign listener safety tested
+- [x] Chat history cursor pagination (newest page, Load older, stable chronological order); tests >200 messages
+- [x] `api.jobLog` and shared API error handling normalized; frontend tests for logs/network/errors
+- [x] Publishing terminal status derivation + idempotent/out-of-order callbacks + UI statuses/separation; tests
+- [x] Test-run session auto-cleanup + restricted cleanup CLI/wrapper; existing 28.88 GB historical sessions left for reviewed cleanup
+- [x] Documentation reconciled: README, ARCHITECTURE, DATABASE_SCHEMA, API_CONTRACTS, TASKS, CHANGELOG, DECISIONS
+- [x] Regression: backend 126 tests, frontend 19 tests, lifecycle 35 assertions (see CHANGELOG final verification)
+
+### Known issues / deferred
+- [ ] Raw Insta360 `.insv` 360 reframing + render-time audio stream selection intentionally deferred (excluded scope R081)
+- [ ] Existing historical `backend/data/test-run` session directories (28.88 GB / 120 dirs at audit) require user-reviewed cleanup; run `scripts\clean-test-run.ps1` (dry-run manifest) then `-Delete` after approval
+- [ ] Real YouTube posting still requires user-side n8n OAuth/owner setup and explicit first-post authorization
+- [ ] Legacy columns `jobs.worker_pid`, `stage_runs.input_refs` retained (unused; no removal migration)
+- [ ] Full browser-driver Playwright E2E suite not added; coverage uses backend API/E2E, Vitest jsdom interaction/a11y/API tests and platform lifecycle suite

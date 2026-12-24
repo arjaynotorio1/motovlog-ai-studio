@@ -1,18 +1,16 @@
 import json
 from pathlib import Path
 
-import json
-from pathlib import Path
-
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import PlainTextResponse
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..db import SessionLocal, get_db
 from ..jobs import runner
 from ..models import Artifact, Job, MediaAsset, Project, StageRun, new_id
-from ..schemas import JobCreate, JobOptions, JobOut, QCJobOptions, StageRunOut
+from ..schemas import AnalysisJobOptions, JobCreate, JobOptions, JobOut, QCJobOptions, StageRunOut
 from .helpers import error
 from .routes_projects import get_project_or_404
 
@@ -31,6 +29,9 @@ def _validated_options_json(job_type: str, options: dict) -> str:
     if job_type == "qc_check":
         parsed = QCJobOptions(**options)
         return json.dumps({"artifact_id": parsed.artifact_id}, separators=(",", ":"))
+    if job_type == "analysis":
+        parsed = AnalysisJobOptions(**(options or {}))
+        return json.dumps(parsed.model_dump(), separators=(",", ":"))
     if job_type == "timeline":
         from ..config import PLATFORMS
         platform = str((options or {}).get("platform") or "instagram_reels")
@@ -97,7 +98,18 @@ def _create_job_internal(db: Session, project_id: str, job_type: str, options: d
         raise error(422, "invalid_options", str(exc))
 
     revision_id = None
-    if job_type == "qc_check":
+    if job_type == "analysis":
+        opts = json.loads(options_json)
+        aid = opts.get("asset_id")
+        if aid:
+            asset = db.get(MediaAsset, aid)
+            if asset is None or asset.project_id != project.id:
+                raise error(404, "asset_not_found", "media asset not found in this project")
+        else:
+            has_any = db.scalars(select(MediaAsset).where(MediaAsset.project_id == project.id).limit(1)).first()
+            if has_any is None:
+                raise error(409, "no_media", "no media assets registered in this project")
+    elif job_type == "qc_check":
         artifact = db.get(Artifact, json.loads(options_json)["artifact_id"])
         if artifact is None or artifact.project_id != project.id:
             raise error(404, "artifact_not_found", "qc artifact not found in this project")
@@ -163,7 +175,26 @@ def _create_job_internal(db: Session, project_id: str, job_type: str, options: d
         revision_id=revision_id,
     )
     db.add(job)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        active = db.scalars(
+            select(Job).where(Job.project_id == project.id, Job.status.in_(["queued", "running"])).limit(1)
+        ).first()
+        if active is not None:
+            raise error(409, "job_active", f"project already has an active job ({active.id}, {active.status})")
+        raise error(409, "job_active", "project already has an active job")
+    return job
+
+
+def queue_analysis_job(db: Session, project_id: str, asset_id: str | None = None, force: bool = False) -> Job:
+    """Create and enqueue a background analysis job (existing job runner)."""
+    opts: dict = {"force": bool(force)}
+    if asset_id:
+        opts["asset_id"] = asset_id
+    job = _create_job_internal(db, project_id, "analysis", opts)
+    runner.enqueue_job(job.id)
     return job
 
 
@@ -206,9 +237,16 @@ def retry_job(job_id: str, db: Session = Depends(get_db)):
     db.add(retry)
     try:
         db.commit()
-    except Exception:
+    except IntegrityError:
         db.rollback()
-        raise error(409, "job_active", "project already has an active job")
+        active = db.scalars(
+            select(Job).where(Job.project_id == project.id, Job.status.in_(["queued", "running"])).limit(1)
+        ).first()
+        detail = (
+            f"project already has an active job ({active.id}, {active.status})"
+            if active is not None else "project already has an active job"
+        )
+        raise error(409, "job_active", detail)
     runner.enqueue_job(retry.id)
     return _job_out(db, retry)
 

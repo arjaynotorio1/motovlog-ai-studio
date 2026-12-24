@@ -122,6 +122,7 @@ def test_render_settings_custom_resolution_fps_and_output(client, fixture_clip, 
             c["duration_s"] = min(float(c["duration_s"]), 1.0)
     r = client.put(f"/api/projects/{p['id']}/edit-plan?aspect=9:16", json=data)
     assert r.status_code == 200, r.text
+    render_revision = r.json()["revision"]
     r = client.post(
         f"/api/projects/{p['id']}/jobs",
         json={"job_type": "timeline", "options": {

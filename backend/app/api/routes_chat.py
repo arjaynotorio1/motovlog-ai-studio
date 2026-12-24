@@ -1,15 +1,19 @@
+import base64
 import json
 from pathlib import Path
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from ..agent import tools as agent_tools
 from ..agent.jsonutil import compact_json, extract_json_dict
 from ..db import get_db
-from ..models import Approval, Artifact, ChatMessage, Job, MediaAsset, Project, new_id
+from ..models import (
+    Approval, Artifact, ChatExecution, ChatExecutionAction, ChatMessage, Job,
+    MediaAsset, Project, PublishJob, PublishResult, new_id, utcnow_iso,
+)
 from ..providers import clients
 from ..schemas import QCJobOptions  # noqa: F401  (kept for backwards-compatible imports)
 from .helpers import error
@@ -134,22 +138,40 @@ def _project_context(db: Session, project: Project, provider=None) -> str:
             if missing:
                 continue
             try:
-                info = footage.ensure_analysis(project, a, provider=provider)
-                scenes = [round(s, 1) for s in info.get("scenes") or []]
-                vis = info.get("vision") or {}
-                if vis.get("used") and vis.get("summary"):
-                    descs = [
-                        f"{sc.get('start_s')}-{sc.get('end_s')}s: {str(sc.get('description'))[:90]}"
-                        for sc in (vis.get("scenes") or [])[:6]
-                        if isinstance(sc, dict) and sc.get("description")
-                    ]
-                    extra = (" scenes: " + " | ".join(descs)) if descs else ""
-                    lines.append(f"    analysis: vision='{str(vis['summary'])[:240]}'{extra} scene_cuts={scenes[:16]}")
+                info = footage.cached_analysis(project, a)
+                if info is not None:
+                    scenes = [round(s, 1) for s in info.get("scenes") or []]
+                    vis = info.get("vision") or {}
+                    if vis.get("used") and vis.get("summary"):
+                        descs = [
+                            f"{sc.get('start_s')}-{sc.get('end_s')}s: {str(sc.get('description'))[:90]}"
+                            for sc in (vis.get("scenes") or [])[:6]
+                            if isinstance(sc, dict) and sc.get("description")
+                        ]
+                        extra = (" scenes: " + " | ".join(descs)) if descs else ""
+                        lines.append(f"    analysis: vision='{str(vis['summary'])[:240]}'{extra} scene_cuts={scenes[:16]}")
+                    else:
+                        lines.append(
+                            f"    analysis: vision unavailable ({str(vis.get('reason') or 'no vision provider')[:90]}); "
+                            f"scene_cuts={scenes[:16]}"
+                        )
                 else:
-                    lines.append(
-                        f"    analysis: vision unavailable ({str(vis.get('reason') or 'no vision provider')[:90]}); "
-                        f"scene_cuts={scenes[:16]}"
-                    )
+                    active = db.scalars(
+                        select(Job).where(
+                            Job.project_id == project.id, Job.job_type == "analysis",
+                            Job.status.in_(["queued", "running"]),
+                        ).order_by(Job.created_at.desc()).limit(1)
+                    ).first()
+                    if active is not None:
+                        lines.append(
+                            f"    analysis: running in background (job {active.id[:8]}, status {active.status}); "
+                            "editing and other requests can continue."
+                        )
+                    else:
+                        lines.append(
+                            "    analysis: not run yet; use get_analysis or refresh_analysis to queue it as a background job "
+                            "(never run analysis inline in chat)."
+                        )
             except Exception as exc:  # analysis is best-effort context
                 lines.append(f"    analysis: unavailable ({type(exc).__name__})")
     else:
@@ -455,20 +477,148 @@ def chat(project_id: str, body: ChatRequest, db: Session = Depends(get_db)):
     return _message_out(assistant_msg, warnings)
 
 
+def _encode_chat_cursor(created_at: str, message_id: str) -> str:
+    return base64.urlsafe_b64encode(f"{created_at}\n{message_id}".encode("utf-8")).decode("ascii")
+
+
+def _decode_chat_cursor(cursor: str) -> tuple[str, str]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8")
+        created_at, message_id = raw.split("\n", 1)
+        if not created_at or not message_id:
+            raise ValueError
+        return created_at, message_id
+    except Exception:
+        raise error(400, "bad_cursor", "before must be a valid chat pagination cursor")
+
+
 @router.get("/projects/{project_id}/chat")
-def chat_history(project_id: str, db: Session = Depends(get_db)):
+def chat_history(
+    project_id: str,
+    limit: int = Query(default=60, ge=1, le=200),
+    before: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """Newest page first internally, returned in chronological display order.
+
+    Cursor pagination: pass `before=<older_cursor>` to load messages older than
+    the current oldest page. Existing clients that ignore extra fields still
+    receive the latest page plus all message payloads.
+    """
     project = get_project_or_404(project_id, db)
+    q = select(ChatMessage).where(ChatMessage.project_id == project.id)
+    if before:
+        b_created, b_id = _decode_chat_cursor(before)
+        q = q.where(or_(
+            ChatMessage.created_at < b_created,
+            and_(ChatMessage.created_at == b_created, ChatMessage.id < b_id),
+        ))
     rows = db.scalars(
-        select(ChatMessage).where(ChatMessage.project_id == project.id)
-        .order_by(ChatMessage.created_at, ChatMessage.id).limit(200)
+        q.order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc()).limit(limit + 1)
     ).all()
-    return {"messages": [_message_out(m) for m in rows]}
+    has_more = len(rows) > limit
+    page = rows[:limit]
+    page.reverse()
+    older_cursor = _encode_chat_cursor(page[0].created_at, page[0].id) if has_more and page else None
+    return {
+        "messages": [_message_out(m) for m in page],
+        "has_more": has_more,
+        "older_cursor": older_cursor,
+        "next_cursor": older_cursor,
+        "limit": limit,
+    }
 
 
 @router.post("/projects/{project_id}/generate-caption")
 def generate_caption(project_id: str, db: Session = Depends(get_db)):
     project = get_project_or_404(project_id, db)
     return agent_tools.caption_for_project(db, project)
+
+
+def _execution_summary(
+    execution: ChatExecution,
+    rows: list[ChatExecutionAction],
+) -> dict:
+    return {
+        "id": execution.id,
+        "attempt": execution.attempt,
+        "status": execution.status,
+        "rollback_status": execution.rollback_status,
+        "error": execution.error,
+        "started_at": execution.started_at,
+        "finished_at": execution.finished_at,
+        "actions": [
+            {
+                "action_index": r.action_index,
+                "action_type": r.action_type,
+                "status": r.status,
+                "error": r.error,
+                "result": json.loads(r.result_json) if r.result_json else None,
+                "started_at": r.started_at,
+                "finished_at": r.finished_at,
+            }
+            for r in rows
+        ],
+    }
+
+
+def _compensate_action(db: Session, project_id: str, action: dict, result: dict) -> tuple[str, str]:
+    """Attempt a compensating rollback for a completed proposed action.
+
+    Returns (status, detail) where status is rolled_back, not_possible or failed.
+    Never returns rolled_back unless the compensating DB action committed.
+    """
+    atype = action.get("type")
+    try:
+        if atype in ("approve_artifact", "reject_artifact"):
+            approval_id = result.get("approval_id")
+            approval = db.get(Approval, approval_id) if approval_id else None
+            if approval is None:
+                return "rolled_back", "approval already absent"
+            db.delete(approval)
+            db.commit()
+            return "rolled_back", f"removed approval {str(approval_id)[:8]}"
+        if atype == "publish":
+            job_id = result.get("publish_job_id")
+            job = db.get(PublishJob, job_id) if job_id else None
+            if job is None:
+                return "rolled_back", "publish job already absent"
+            if job.status != "dry_run":
+                return "not_possible", f"publish job status is {job.status}; not deleting"
+            db.execute(
+                PublishResult.__table__.delete().where(PublishResult.publish_job_id == job.id)
+            )
+            db.delete(job)
+            db.commit()
+            return "rolled_back", f"removed dry-run publish job {str(job_id)[:8]}"
+        return "not_possible", f"{atype} has no safe compensating rollback"
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        return "failed", f"rollback error: {type(exc).__name__}: {str(exc)[:180]}"
+
+
+def _finish_execution(
+    db: Session,
+    msg: ChatMessage,
+    payload: dict,
+    actions: list,
+    execution: ChatExecution,
+    rows: list[ChatExecutionAction],
+    *,
+    status: str,
+    error: str | None = None,
+) -> dict:
+    execution.status = status
+    execution.error = error
+    execution.finished_at = utcnow_iso()
+    msg.status = status
+    db.flush()
+    summary = _execution_summary(execution, rows)
+    payload["actions"] = actions
+    payload["execution"] = summary
+    msg.actions_json = json.dumps(payload, separators=(",", ":"), default=str)
+    db.commit()
+    return summary
 
 
 @router.post("/chat/messages/{message_id}/execute", status_code=202)
@@ -478,7 +628,11 @@ def execute_message(message_id: str, db: Session = Depends(get_db)):
         raise error(404, "not_found", f"chat message {message_id} not found")
     if msg.role != "assistant" or not msg.actions_json:
         raise error(409, "nothing_to_execute", "this message proposes no actions")
-    if msg.status != "proposed":
+    if msg.status in ("executed", "dismissed"):
+        raise error(409, "already_handled", f"message status is '{msg.status}'")
+    if msg.status == "executing":
+        raise error(409, "execution_in_progress", "this message is currently executing; retry after it finishes")
+    if msg.status not in ("proposed", "partial", "failed"):
         raise error(409, "already_handled", f"message status is '{msg.status}'")
     msg_id = msg.id
     project_id = msg.project_id
@@ -486,47 +640,219 @@ def execute_message(message_id: str, db: Session = Depends(get_db)):
     actions = payload.get("actions") or []
     project = get_project_or_404(project_id, db)
 
-    proposed_idx = [
-        i for i, a in enumerate(actions)
-        if isinstance(a, dict)
-        and a.get("type") in agent_tools.PROPOSED_ACTIONS
-        and not a.get("applied")
-        and not a.get("failed")
-    ]
+    proposed_idx = [i for i, a in enumerate(actions) if isinstance(a, dict) and a.get("type") in agent_tools.PROPOSED_ACTIONS]
     if not proposed_idx:
         raise error(409, "nothing_to_execute", "this message proposes no confirmable actions")
+    unresolved_idx = [i for i in proposed_idx if not actions[i].get("applied")]
+    if not unresolved_idx:
+        raise error(409, "already_handled", "all proposed actions are already applied")
+
+    # Validate every unresolved proposed action before executing any of them.
+    precheck_errors: list[str] = []
+    for i in unresolved_idx:
+        problem = agent_tools.precheck_proposed(db, project, actions[i])
+        if problem:
+            precheck_errors.append(f"action {i + 1} ({actions[i].get('type')}): {problem}")
+    if precheck_errors:
+        last_attempt = db.scalars(
+            select(ChatExecution).where(ChatExecution.message_id == msg_id).order_by(ChatExecution.attempt.desc()).limit(1)
+        ).first()
+        attempt = (last_attempt.attempt + 1) if last_attempt else 1
+        execution = ChatExecution(
+            id=new_id(), message_id=msg_id, project_id=project_id, attempt=attempt,
+            status="failed", error="; ".join(precheck_errors)[:2000],
+            started_at=utcnow_iso(), finished_at=utcnow_iso(),
+        )
+        db.add(execution)
+        db.flush()
+        rows = []
+        for i in proposed_idx:
+            is_unresolved = i in unresolved_idx
+            row = ChatExecutionAction(
+                id=new_id(), execution_id=execution.id, action_index=i,
+                action_type=str(actions[i].get("type") or "unknown"),
+                action_json=json.dumps(actions[i], separators=(",", ":"), default=str),
+                status="skipped" if (not is_unresolved or precheck_errors) else "pending",
+                error="; ".join(precheck_errors)[:2000] if is_unresolved else "already applied in a prior attempt",
+                result_json=json.dumps(actions[i].get("result") or {}, default=str) if actions[i].get("applied") else None,
+                finished_at=utcnow_iso(),
+            )
+            db.add(row)
+            rows.append(row)
+        summary = _finish_execution(db, msg, payload, actions, execution, rows, status="failed", error="; ".join(precheck_errors)[:2000])
+        raise error(409, "invalid_actions", "; ".join(precheck_errors)[:2000] + f" (execution {summary['id']})")
+
+    last_attempt = db.scalars(
+        select(ChatExecution).where(ChatExecution.message_id == msg_id).order_by(ChatExecution.attempt.desc()).limit(1)
+    ).first()
+    attempt = (last_attempt.attempt + 1) if last_attempt else 1
+    execution = ChatExecution(
+        id=new_id(), message_id=msg_id, project_id=project_id, attempt=attempt,
+        status="running", started_at=utcnow_iso(),
+    )
+    db.add(execution)
+    msg.status = "executing"
+    db.flush()
+    rows_by_index: dict[int, ChatExecutionAction] = {}
+    for i in proposed_idx:
+        action = actions[i]
+        already_applied = bool(action.get("applied"))
+        row = ChatExecutionAction(
+            id=new_id(), execution_id=execution.id, action_index=i,
+            action_type=str(action.get("type") or "unknown"),
+            action_json=json.dumps(action, separators=(",", ":"), default=str),
+            status="skipped" if already_applied else "pending",
+            result_json=json.dumps(action.get("result") or {}, default=str) if already_applied else None,
+            error="already applied in a prior attempt" if already_applied else None,
+            finished_at=utcnow_iso() if already_applied else None,
+        )
+        db.add(row)
+        rows_by_index[i] = row
+    db.commit()
 
     jobs: list[dict] = []
     results: list[dict] = []
+    succeeded: list[tuple[int, dict, dict]] = []
     project_deleted = False
-    for i in proposed_idx:
+    failure_error: str | None = None
+    failure_index: int | None = None
+
+    for i in unresolved_idx:
         action = actions[i]
+        row = rows_by_index[i]
+        row.status = "running"
+        row.started_at = utcnow_iso()
+        db.commit()
         res = agent_tools.execute_proposed(db, project, action)
-        if not res.get("ok"):
-            raise error(409, "action_failed", res.get("error") or res.get("summary") or "action failed")
-        result = res.get("result") or {}
-        actions[i] = {
-            **action, "applied": True, "executed": True,
-            "summary": res.get("summary"), "result": result,
-        }
-        results.append({"type": action["type"], "ok": True, "summary": res.get("summary"), "result": result})
-        if result.get("job_id"):
-            jobs.append({"job_id": result["job_id"], "job_type": result.get("job_type", "")})
         if res.get("project_deleted"):
             project_deleted = True
+            result = res.get("result") or {}
+            results.append({"type": action["type"], "ok": True, "summary": res.get("summary"), "result": result, "action_index": i})
+            if result.get("job_id"):
+                jobs.append({"job_id": result["job_id"], "job_type": result.get("job_type", "")})
+            # Project cascade removed the message/journal along with the project.
+            return {
+                "message_id": msg_id, "status": "executed", "jobs": jobs,
+                "results": results, "project_deleted": True,
+            }
+        if res.get("ok"):
+            result = res.get("result") or {}
+            row = db.get(ChatExecutionAction, row.id)
+            row.status = "succeeded"
+            row.result_json = json.dumps(result, default=str)
+            row.finished_at = utcnow_iso()
+            actions[i] = {
+                **action, "applied": True, "executed": True, "failed": False,
+                "rolled_back": False, "rollback_status": None,
+                "summary": res.get("summary"), "result": result,
+                "execution_status": "succeeded",
+            }
+            results.append({"type": action["type"], "ok": True, "summary": res.get("summary"), "result": result, "action_index": i})
+            if action.get("type") in agent_tools.PROPOSED_ACTIONS:
+                succeeded.append((i, action, result))
+                if result.get("job_id"):
+                    jobs.append({"job_id": result["job_id"], "job_type": result.get("job_type", "")})
+            db.commit()
+            continue
 
-    if project_deleted:
-        return {
-            "message_id": msg_id, "status": "executed", "jobs": jobs,
-            "results": results, "project_deleted": True,
+        # Action failed: record failure, stop batch, then attempt safe rollback of earlier successes.
+        err = res.get("error") or res.get("summary") or "action failed"
+        failure_error = err
+        failure_index = i
+        row = db.get(ChatExecutionAction, row.id)
+        row.status = "failed"
+        row.error = str(err)[:2000]
+        row.finished_at = utcnow_iso()
+        actions[i] = {
+            **action, "applied": False, "failed": True, "rolled_back": False,
+            "summary": res.get("summary"), "error": err,
+            "result": {"ok": False, "error": err},
+            "execution_status": "failed",
         }
-    payload["actions"] = actions
-    msg.actions_json = json.dumps(payload, separators=(",", ":"), default=str)
-    msg.status = "executed"
-    db.commit()
+        results.append({"type": action["type"], "ok": False, "error": err, "summary": res.get("summary"), "action_index": i})
+        db.commit()
+
+        # Mark unexecuted later actions as skipped in this journal attempt.
+        for j in proposed_idx:
+            if j <= i:
+                continue
+            pending_row = rows_by_index[j]
+            if pending_row.status == "pending":
+                pending_row.status = "skipped"
+                pending_row.error = f"not executed after action {i + 1} failed"
+                pending_row.finished_at = utcnow_iso()
+        db.commit()
+
+        rolled_ok = 0
+        not_rolled = 0
+        rollback_failed = 0
+        executed_any_remains = False
+        for si, saction, sresult in reversed(succeeded):
+            comp_status, comp_detail = _compensate_action(db, project_id, saction, sresult)
+            srow = rows_by_index[si]
+            srow = db.get(ChatExecutionAction, srow.id)
+            if srow is not None:
+                merged_result = dict(sresult)
+                merged_result["rollback"] = {"status": comp_status, "detail": comp_detail}
+                srow.result_json = json.dumps(merged_result, default=str)
+                if comp_status == "rolled_back":
+                    srow.status = "rolled_back"
+                elif srow.status not in ("rolled_back",):
+                    srow.status = "succeeded"
+            prev = actions[si]
+            if comp_status == "rolled_back":
+                rolled_ok += 1
+                actions[si] = {
+                    **prev,
+                    "applied": False,
+                    "rolled_back": True,
+                    "rollback_status": comp_status,
+                    "rollback_detail": comp_detail,
+                    "previous_applied": True,
+                    "execution_status": "rolled_back",
+                }
+            else:
+                if comp_status == "failed":
+                    rollback_failed += 1
+                else:
+                    not_rolled += 1
+                executed_any_remains = True
+                actions[si] = {
+                    **prev,
+                    "rolled_back": False,
+                    "rollback_status": comp_status,
+                    "rollback_detail": comp_detail,
+                    "execution_status": "succeeded",
+                }
+            db.commit()
+        if not succeeded:
+            execution.rollback_status = "not_needed"
+        elif rolled_ok == len(succeeded):
+            execution.rollback_status = "succeeded"
+        elif rolled_ok > 0:
+            execution.rollback_status = "partial"
+        elif rollback_failed > 0:
+            execution.rollback_status = "failed"
+        else:
+            execution.rollback_status = "not_possible"
+        final_status = "partial" if (executed_any_remains or any(a.get("applied") for a in actions)) else "failed"
+        summary = _finish_execution(
+            db, msg, payload, actions, execution, list(rows_by_index.values()),
+            status=final_status, error=f"action {i + 1} ({action.get('type')}) failed: {err}"[:2000],
+        )
+        return {
+            "message_id": msg_id, "status": final_status, "jobs": jobs,
+            "results": results, "project_deleted": False, "execution": summary,
+            "failure_index": failure_index, "rollback_status": execution.rollback_status,
+        }
+
+    summary = _finish_execution(
+        db, msg, payload, actions, execution, list(rows_by_index.values()),
+        status="executed", error=None,
+    )
     return {
         "message_id": msg_id, "status": "executed", "jobs": jobs,
-        "results": results, "project_deleted": False,
+        "results": results, "project_deleted": False, "execution": summary,
     }
 
 
@@ -535,7 +861,7 @@ def dismiss_message(message_id: str, db: Session = Depends(get_db)):
     msg = db.get(ChatMessage, message_id)
     if msg is None:
         raise error(404, "not_found", f"chat message {message_id} not found")
-    if msg.status != "proposed":
+    if msg.status not in ("proposed", "partial", "failed"):
         raise error(409, "already_handled", f"message status is '{msg.status}'")
     msg.status = "dismissed"
     db.commit()
@@ -553,5 +879,6 @@ def _message_out(m: ChatMessage, warnings: list[str] | None = None) -> dict:
         "status": m.status or "none",
         "warnings": warnings if warnings is not None else (payload.get("warnings") or []),
         "tool_trail": payload.get("tool_trail") or [],
+        "execution": payload.get("execution"),
         "created_at": m.created_at,
     }
